@@ -1,5 +1,6 @@
-const CACHE_NAME = 'zameencad-bihar-v2';
-const SHELL_URLS = ['/', '/index.html', '/favicon.svg', '/manifest.webmanifest'];
+const CACHE_NAME = 'zameencad-bihar-v3';
+const BASE = new URL(self.registration.scope).pathname;
+const SHELL_URLS = [BASE, `${BASE}index.html`, `${BASE}favicon.svg`, `${BASE}manifest.webmanifest`];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)));
@@ -24,7 +25,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   // Network-first for HTML/navigation requests so deployments never serve stale index.html
-  if (request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
+  if (request.mode === 'navigate' || url.pathname === BASE || url.pathname.endsWith('.html')) {
     event.respondWith(
       fetch(request)
         .then((response) => {
@@ -34,13 +35,13 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(request).then((c) => c || caches.match('/index.html')))
+        .catch(() => caches.match(request).then((c) => c || caches.match(`${BASE}index.html`)))
     );
     return;
   }
 
-  // Cache-first for immutable hashed bundles under /assets/*
-  if (url.pathname.startsWith('/assets/')) {
+  // Cache-first for immutable hashed bundles under <base>/assets/*
+  if (url.pathname.startsWith(`${BASE}assets/`)) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
