@@ -7,7 +7,52 @@ export const IDB_VERSION = 1;
 export const HEAVY_STORAGE_KEYS = {
   reports: 'zameencad_reports_v1',
   batwara: 'zameencad_batwara_v1',
+  nakshaDoc: 'zameencad_naksha_doc_v1',
+  nakshaState: 'zameencad_naksha_state_v1',
 } as const;
+
+export interface PersistedNakshaDoc {
+  kind: 'pdf' | 'image';
+  name: string;
+  mimeType: string;
+  bytes: ArrayBuffer;
+  pageCount: number;
+  updatedAt: string;
+}
+
+export interface PersistedNakshaTracedPlot {
+  id: string;
+  pageIndex: number;
+  name: string;
+  khesraNo?: string;
+  color: string;
+  docPoints: Array<{ x: number; y: number }>;
+  areaSqFt: number;
+  perimeterFt: number;
+  createdAt: string;
+}
+
+export interface PersistedNakshaState {
+  currentPage: number;
+  rotations: Record<number, 0 | 90 | 180 | 270>;
+  pageScales: Record<
+    number,
+    {
+      mode: 'preset' | 'calibrated';
+      presetId: '16in_mile' | '64in_mile' | '32in_mile' | '1_4000' | '1_1000';
+      feetPerDocUnit: number;
+      calibration?: {
+        p1: { x: number; y: number };
+        p2: { x: number; y: number };
+        realLengthValue: number;
+        realLengthUnitId: string;
+        realLengthFt: number;
+        docDistance: number;
+      };
+    }
+  >;
+  tracedPlots: PersistedNakshaTracedPlot[];
+}
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let idbErrorHandler: ((message: string) => void) | null = null;
@@ -196,3 +241,40 @@ export async function hydrateHeavyStores(): Promise<{
     migratedCount,
   };
 }
+
+export async function saveNakshaDoc(doc: PersistedNakshaDoc): Promise<boolean> {
+  return idbSet(HEAVY_STORAGE_KEYS.nakshaDoc, doc);
+}
+
+export async function loadNakshaDoc(): Promise<PersistedNakshaDoc | null> {
+  const val = await idbGet<PersistedNakshaDoc>(HEAVY_STORAGE_KEYS.nakshaDoc);
+  if (!val || !(val.bytes instanceof ArrayBuffer || ArrayBuffer.isView(val.bytes))) {
+    return null;
+  }
+  const bytes =
+    val.bytes instanceof ArrayBuffer
+      ? val.bytes
+      : (val.bytes as ArrayBufferView).buffer.slice(
+          (val.bytes as ArrayBufferView).byteOffset,
+          (val.bytes as ArrayBufferView).byteOffset + (val.bytes as ArrayBufferView).byteLength
+        );
+  return { ...val, bytes: bytes as ArrayBuffer };
+}
+
+export async function saveNakshaState(state: PersistedNakshaState): Promise<boolean> {
+  return idbSet(HEAVY_STORAGE_KEYS.nakshaState, state);
+}
+
+export async function loadNakshaState(): Promise<PersistedNakshaState | null> {
+  const val = await idbGet<PersistedNakshaState>(HEAVY_STORAGE_KEYS.nakshaState);
+  if (!val || typeof val !== 'object') return null;
+  return val;
+}
+
+export async function clearNakshaSession(): Promise<void> {
+  await Promise.all([
+    idbDelete(HEAVY_STORAGE_KEYS.nakshaDoc),
+    idbDelete(HEAVY_STORAGE_KEYS.nakshaState),
+  ]);
+}
+

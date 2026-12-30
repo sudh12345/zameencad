@@ -30,6 +30,7 @@ interface Props {
   batwaraCount: number;
   reportCount: number;
   onNavigate: (route: AppRoute) => void;
+  onOpenSatellite: () => void;
   onOpenGeometry: (tool: GeometryToolId) => void;
   onOpenRecords: (tab: RecordsTabId) => void;
   onOpenSettings: () => void;
@@ -44,6 +45,7 @@ export function HomeView({
   batwaraCount,
   reportCount,
   onNavigate,
+  onOpenSatellite,
   onOpenGeometry,
   onOpenRecords,
   onOpenSettings,
@@ -53,6 +55,8 @@ export function HomeView({
   const factors = getActiveBiharFactors(prefs);
 
   const tools = [
+    { label: tr(lang, 'mapModeNaksha'), sub: tr(lang, 'nsScalePreset') + ' 16"/64"', icon: FileText, featured: true, action: () => onNavigate('map') },
+    { label: tr(lang, 'toolMap'), sub: tr(lang, 'nsSatelliteSub'), icon: MapIcon, action: onOpenSatellite },
     { label: tr(lang, 'toolHeron'), sub: tr(lang, 'toolHeronSub'), icon: Triangle, action: () => onOpenGeometry('heron') },
     { label: tr(lang, 'toolQuad4'), sub: tr(lang, 'toolQuad4Sub'), icon: Pentagon, action: () => onOpenGeometry('quad4') },
     { label: tr(lang, 'toolParallel'), sub: tr(lang, 'toolParallelSub'), icon: Ruler, action: () => onOpenGeometry('parallel') },
@@ -60,8 +64,7 @@ export function HomeView({
     { label: tr(lang, 'toolSquare'), sub: tr(lang, 'toolSquareSub'), icon: Square, action: () => onOpenGeometry('square') },
     { label: tr(lang, 'toolRect'), sub: tr(lang, 'toolRectSub'), icon: RectangleHorizontal, action: () => onOpenGeometry('rectangle') },
     { label: tr(lang, 'toolConvert'), sub: tr(lang, 'toolConvertSub'), icon: ArrowLeftRight, action: () => onNavigate('converter') },
-    { label: tr(lang, 'toolMap'), sub: tr(lang, 'toolMapSub'), icon: MapIcon, featured: true, action: () => onNavigate('map') },
-    { label: tr(lang, 'toolCalc'), sub: tr(lang, 'toolCalcSub'), icon: Calculator, featured: true, action: onOpenCalc },
+    { label: tr(lang, 'toolCalc'), sub: tr(lang, 'toolCalcSub'), icon: Calculator, action: onOpenCalc },
   ];
 
   return (
@@ -82,7 +85,15 @@ export function HomeView({
             {stdBadge} ({formatNumber(factors.kattha, 0)} {tr(lang, 'sqft')})
           </button>
           <button type="button" className="btn btn-terra" onClick={() => onNavigate('map')}>
-            <MapIcon size={15} aria-hidden="true" /> {tr(lang, 'openSatelliteMap')}
+            <FileText size={15} aria-hidden="true" /> {tr(lang, 'openNakshaStudio')}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.34)' }}
+            onClick={onOpenSatellite}
+          >
+            <MapIcon size={15} aria-hidden="true" /> {tr(lang, 'mapModeSatellite')}
           </button>
         </div>
       </section>

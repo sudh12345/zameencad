@@ -33,6 +33,17 @@ import {
   normalizeOverlayBounds,
   normalizeOverlayRotation,
 } from '../utils/nakshaOverlay';
+import {
+  BIHAR_NAKSHA_SCALE_PRESETS,
+  calcNakshaDocMetrics,
+  calibrateScaleFromTwoPoints,
+  computeViewportRenderScale,
+  createPresetPageScale,
+  displayToDoc,
+  docToDisplay,
+  getNakshaScalePreset,
+  getPageScaleForIndex,
+} from '../utils/nakshaScale';
 import { parseBackupPayload, sanitizePreferences } from '../utils/storage';
 
 describe('Bihar Unit Engine', () => {
@@ -346,4 +357,79 @@ describe('Bilingual English / Hindi i18n Completeness', () => {
     expect(localizeBreakdown('1 Kattha, 5 Dhur', 'en')).toBe('1 Kattha, 5 Dhur');
   });
 });
+
+describe('Bihar Naksha PDF Scale Engine', () => {
+  it('computes exact feetPerPdfPt for all 5 Bihar standard cadastral presets', () => {
+    expect(BIHAR_NAKSHA_SCALE_PRESETS.length).toBe(5);
+    expect(getNakshaScalePreset('16in_mile').feetPerPdfPt).toBeCloseTo(330 / 72, 10);
+    expect(getNakshaScalePreset('64in_mile').feetPerPdfPt).toBeCloseTo(82.5 / 72, 10);
+    expect(getNakshaScalePreset('32in_mile').feetPerPdfPt).toBeCloseTo(165 / 72, 10);
+    expect(getNakshaScalePreset('1_4000').feetPerPdfPt).toBeCloseTo(4000 / 72 / 12, 10);
+    expect(getNakshaScalePreset('1_1000').feetPerPdfPt).toBeCloseTo(1000 / 72 / 12, 10);
+  });
+
+  it('computes a 72pt × 72pt (1" × 1") square at 16" = 1 Mile as 108,900 sq.ft = 2.50 acres = 250 dismil', () => {
+    const scale = createPresetPageScale('16in_mile');
+    const squarePt = [
+      { x: 0, y: 0 },
+      { x: 72, y: 0 },
+      { x: 72, y: 72 },
+      { x: 0, y: 72 },
+    ];
+    const m = calcNakshaDocMetrics(squarePt, scale.feetPerDocUnit);
+    expect(m.selfIntersecting).toBe(false);
+    expect(m.sqFt).toBeCloseTo(108900, 4);
+    expect(m.perimeterFt).toBeCloseTo(1320, 4);
+    expect(m.acre).toBeCloseTo(2.5, 6);
+    expect(m.dismil).toBeCloseTo(250, 4);
+  });
+
+  it('calibrates scale accurately from 2 points (144 pt spanning 10 Jarib = 660 ft)', () => {
+    const cal = calibrateScaleFromTwoPoints(
+      { x: 100, y: 200 },
+      { x: 244, y: 200 },
+      10,
+      'jarib',
+      EXACT_CONSTANTS.FT_PER_JARIB,
+      '16in_mile'
+    );
+    expect(cal).not.toBeNull();
+    expect(cal?.mode).toBe('calibrated');
+    expect(cal?.feetPerDocUnit).toBeCloseTo(660 / 144, 10);
+    expect(cal?.calibration?.realLengthFt).toBeCloseTo(660, 6);
+    expect(cal?.calibration?.docDistance).toBeCloseTo(144, 6);
+    // Rejects zero-length span
+    expect(calibrateScaleFromTwoPoints({ x: 5, y: 5 }, { x: 5, y: 5 }, 10, 'ft', 1)).toBeNull();
+  });
+
+  it('persists independent scale state per sheet page index', () => {
+    const pageScales = {
+      0: createPresetPageScale('16in_mile'),
+      1: createPresetPageScale('16in_mile'),
+      2: createPresetPageScale('64in_mile'),
+    };
+    expect(getPageScaleForIndex(pageScales, 0, 'pdf').presetId).toBe('16in_mile');
+    expect(getPageScaleForIndex(pageScales, 2, 'pdf').presetId).toBe('64in_mile');
+    expect(getPageScaleForIndex(pageScales, 2, 'pdf').feetPerDocUnit).toBeCloseTo(82.5 / 72, 10);
+    // Fallback for unvisited page
+    expect(getPageScaleForIndex(pageScales, 3, 'pdf').presetId).toBe('16in_mile');
+  });
+
+  it('round-trips display/doc rotation transforms and caps viewport render dimensions at 2048px', () => {
+    const docW = 1984;
+    const docH = 2395;
+    const pt = { x: 423.5, y: 981.2 };
+    for (const rot of [0, 90, 180, 270] as const) {
+      const disp = docToDisplay(pt, docW, docH, rot);
+      const back = displayToDoc(disp, docW, docH, rot);
+      expect(back.x).toBeCloseTo(pt.x, 6);
+      expect(back.y).toBeCloseTo(pt.y, 6);
+    }
+
+    const capped = computeViewportRenderScale(0.3, 12, 1400, 900, 3, 2048);
+    expect(capped.pixelW).toBeLessThanOrEqual(2048);
+    expect(capped.pixelH).toBeLessThanOrEqual(2048);
+  });
+});
+
 

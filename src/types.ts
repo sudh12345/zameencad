@@ -7,6 +7,15 @@ export type AppRoute =
   | 'report'
   | 'records';
 
+export type MapWorkspaceMode = 'naksha' | 'satellite';
+
+export interface PreloadedNakshaOverlay {
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
 export type GeometryToolId =
   | 'heron'
   | 'parallel'
@@ -82,7 +91,7 @@ export interface LatLngPoint {
 export interface SavedMapPlot {
   id: string;
   name: string;
-  source: 'satellite' | 'geometry' | 'sample';
+  source: 'satellite' | 'naksha' | 'geometry' | 'sample';
   createdAt: string;
   areaSqFt: number;
   perimeterFt: number;
@@ -181,7 +190,7 @@ export interface ReportDocument {
 export interface HistoryRecord {
   id: string;
   createdAt: string;
-  category: 'geometry' | 'converter' | 'calculator' | 'map' | 'batwara';
+  category: 'geometry' | 'converter' | 'calculator' | 'map' | 'naksha' | 'batwara';
   title: string;
   inputsSummary: string;
   areaSqFt?: number;

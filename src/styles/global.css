@@ -1268,6 +1268,102 @@ dialog.app-dialog::backdrop {
   }
 }
 
+/* ==================== Naksha PDF Studio ==================== */
+.map-mode-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.ns-empty-drop {
+  text-align: center;
+  padding: 46px 24px;
+  border: 2px dashed var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.ns-scale-preview {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.ns-stage-shell {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  background: #223029;
+  box-shadow: var(--shadow-sm);
+}
+
+.ns-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ns-stage {
+  position: relative;
+  width: 100%;
+  height: min(68svh, 620px);
+  overflow: hidden;
+  background:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    #25342d;
+  background-size: 24px 24px;
+  touch-action: none;
+  user-select: none;
+}
+
+.ns-sheet-layer {
+  position: absolute;
+  background: #fff;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+}
+
+.ns-base-canvas {
+  display: block;
+  pointer-events: none;
+}
+
+.ns-hires-canvas {
+  position: absolute;
+  pointer-events: none;
+}
+
+.ns-svg-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.ns-touch-loupe {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  border: 2px solid var(--accent-terra);
+  display: grid;
+  place-items: center;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+  z-index: 1200;
+}
+
 /* ==================== Batwara CAD Canvas ==================== */
 .cad-layout {
   display: grid;

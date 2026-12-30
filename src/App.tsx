@@ -26,6 +26,8 @@ import type {
   AppRoute,
   GeometryToolId,
   HistoryRecord,
+  MapWorkspaceMode,
+  PreloadedNakshaOverlay,
   RecordsTabId,
   ReportDocument,
   ReportEmbeddedMap,
@@ -56,6 +58,9 @@ import {
 } from './utils/storage';
 
 // Lazy-load heavy modules to split the production bundle cleanly
+const NakshaStudio = lazy(() =>
+  import('./components/NakshaStudio').then((m) => ({ default: m.NakshaStudio }))
+);
 const SatelliteMap = lazy(() =>
   import('./components/SatelliteMap').then((m) => ({ default: m.SatelliteMap }))
 );
@@ -113,6 +118,8 @@ function ViewFallback({ lang }: { lang: Lang }) {
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>('home');
+  const [mapMode, setMapMode] = useState<MapWorkspaceMode>('naksha');
+  const [preloadedOverlay, setPreloadedOverlay] = useState<PreloadedNakshaOverlay | null>(null);
   const [lang, setLang] = useState<Lang>(() => loadLang());
   const [geomTool, setGeomTool] = useState<GeometryToolId>('heron');
   const [recordsTab, setRecordsTab] = useState<RecordsTabId>('cart');
@@ -229,7 +236,7 @@ export default function App() {
     setRoute('report');
   };
 
-  const handleAddPlotToReport = (plot: SavedMapPlot) => {
+  const handleAddPlotToReport = (plot: SavedMapPlot, snapshotDataUrl?: string) => {
     const pts =
       plot.localPoints && plot.localPoints.length >= 3
         ? plot.localPoints
@@ -254,22 +261,19 @@ export default function App() {
 <polygon points="${poly}" fill="${escapeXml(fillColor)}" fill-opacity="0.22" stroke="${escapeXml(fillColor)}" stroke-width="2.4" stroke-linejoin="round" />
 <text x="${W / 2}" y="${H - 10}" text-anchor="middle" font-size="11" font-weight="700" fill="#163b2d">${escapeXml(label)}</text>
 </svg>`;
-    setActiveReport((prev) => ({
-      ...prev,
-      entries: [
-        ...prev.entries,
-        {
-          id: makeId('row'),
-          khata: plot.khataNo || prev.khataNo,
-          khesra: plot.khesraNo || plot.name,
-          rakba: formatSplitBreakdown(plot.areaSqFt, prefs),
-          color: fillColor,
-          owner: '',
-        },
-      ],
-      maps: [
-        ...prev.maps,
-        {
+    const mapEntry: ReportEmbeddedMap = snapshotDataUrl
+      ? {
+          id: makeId('rmap'),
+          title: plot.name,
+          dataUrl: snapshotDataUrl,
+          strokeWidthMm: 0.5,
+          labelScale: 1,
+          fillColor,
+          fillOpacity: 0.45,
+          hatchAngle: 45,
+          widthPct: 100,
+        }
+      : {
           id: makeId('rmap'),
           title: plot.name,
           svgMarkup: svg,
@@ -284,13 +288,38 @@ export default function App() {
           fillOpacity: 0.22,
           hatchAngle: 45,
           widthPct: 100,
+        };
+    setActiveReport((prev) => ({
+      ...prev,
+      mouza: prev.mouza || plot.mauza || '',
+      plotNo: plot.khesraNo || prev.plotNo,
+      notes: plot.notes ? [prev.notes, `${plot.name}: ${plot.notes}`].filter(Boolean).join('\n') : prev.notes,
+      entries: [
+        ...prev.entries,
+        {
+          id: makeId('row'),
+          khata: plot.khataNo || prev.khataNo,
+          khesra: plot.khesraNo || plot.name,
+          rakba: formatSplitBreakdown(plot.areaSqFt, prefs),
+          color: fillColor,
+          owner: '',
         },
       ],
+      maps: [...prev.maps, mapEntry],
       updatedAt: new Date().toISOString(),
     }));
     setRoute('report');
     notify(tr(lang, 'addToReport'));
   };
+
+  const handleSendToSatelliteOverlay = useCallback((overlay: PreloadedNakshaOverlay) => {
+    setPreloadedOverlay(overlay);
+    setMapMode('satellite');
+  }, []);
+
+  const handleConsumePreloadedOverlay = useCallback(() => {
+    setPreloadedOverlay(null);
+  }, []);
 
   const handleSaveReport = (doc: ReportDocument) => {
     setReports((prev) => {
@@ -399,7 +428,14 @@ export default function App() {
             historyCount={history.length}
             batwaraCount={batwaraProjects.length}
             reportCount={reports.length}
-            onNavigate={setRoute}
+            onNavigate={(r) => {
+              if (r === 'map') setMapMode('naksha');
+              setRoute(r);
+            }}
+            onOpenSatellite={() => {
+              setMapMode('satellite');
+              setRoute('map');
+            }}
             onOpenGeometry={(tool) => {
               setGeomTool(tool);
               setRoute('geometry');
@@ -437,17 +473,59 @@ export default function App() {
         )}
 
         {route === 'map' && (
-          <Suspense fallback={<ViewFallback lang={lang} />}>
-            <SatelliteMap
-              lang={lang}
-              prefs={prefs}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onSavePlot={handleSavePlot}
-              onOpenInBatwara={handleOpenInBatwara}
-              onLogHistory={(title, summary, res, area) => logHistory('map', title, summary, res, area)}
-              notify={notify}
-            />
-          </Suspense>
+          <div>
+            <div className="map-mode-switcher">
+              <div className="segmented" role="tablist" aria-label={tr(lang, 'navMap')}>
+                <button
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={mapMode === 'naksha'}
+                  onClick={() => setMapMode('naksha')}
+                >
+                  <FileText size={14} aria-hidden="true" style={{ marginRight: 5, verticalAlign: '-2px' }} />
+                  {tr(lang, 'mapModeNaksha')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={mapMode === 'satellite'}
+                  onClick={() => setMapMode('satellite')}
+                >
+                  <MapIcon size={14} aria-hidden="true" style={{ marginRight: 5, verticalAlign: '-2px' }} />
+                  {tr(lang, 'mapModeSatellite')}
+                </button>
+              </div>
+            </div>
+
+            <Suspense fallback={<ViewFallback lang={lang} />}>
+              {mapMode === 'naksha' ? (
+                <NakshaStudio
+                  lang={lang}
+                  prefs={prefs}
+                  onSavePlot={handleSavePlot}
+                  onOpenInBatwara={handleOpenInBatwara}
+                  onAddNakshaPlotToReport={handleAddPlotToReport}
+                  onSendToSatelliteOverlay={handleSendToSatelliteOverlay}
+                  onLogHistory={(title, summary, res, area) => logHistory('naksha', title, summary, res, area)}
+                  notify={notify}
+                />
+              ) : (
+                <SatelliteMap
+                  lang={lang}
+                  prefs={prefs}
+                  preloadedOverlay={preloadedOverlay}
+                  onConsumePreloadedOverlay={handleConsumePreloadedOverlay}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onSavePlot={handleSavePlot}
+                  onOpenInBatwara={handleOpenInBatwara}
+                  onLogHistory={(title, summary, res, area) => logHistory('map', title, summary, res, area)}
+                  notify={notify}
+                />
+              )}
+            </Suspense>
+          </div>
         )}
 
         {route === 'batwara' && (

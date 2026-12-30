@@ -32,7 +32,7 @@ import {
   getActiveStandardBadge,
 } from '../data/units';
 import { areaUnitShort } from '../data/i18n';
-import type { LatLngPoint, SavedMapPlot, UnitPreferences } from '../types';
+import type { LatLngPoint, PreloadedNakshaOverlay, SavedMapPlot, UnitPreferences } from '../types';
 import { calcLatLngPolygonMetrics } from '../utils/geometry';
 import { compressImageFile } from '../utils/image';
 import {
@@ -158,6 +158,8 @@ class RotatableImageOverlay extends L.Layer {
 interface Props {
   lang: Lang;
   prefs: UnitPreferences;
+  preloadedOverlay?: PreloadedNakshaOverlay | null;
+  onConsumePreloadedOverlay?: () => void;
   onOpenSettings: () => void;
   onSavePlot: (plot: SavedMapPlot) => void;
   onOpenInBatwara: (plot: SavedMapPlot) => void;
@@ -174,6 +176,8 @@ const NAKSHA_PANE = 'nakshaOverlayPane';
 export function SatelliteMap({
   lang,
   prefs,
+  preloadedOverlay,
+  onConsumePreloadedOverlay,
   onOpenSettings,
   onSavePlot,
   onOpenInBatwara,
@@ -236,6 +240,42 @@ export function SatelliteMap({
   useEffect(() => {
     langRef.current = lang;
   }, [lang]);
+
+  // Accept preloaded Naksha sheet sent from NakshaStudio
+  useEffect(() => {
+    if (!preloadedOverlay) return;
+    const timer = window.setTimeout(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      const mb = map.getBounds();
+      const initialBounds = computeInitialOverlayBounds(
+        {
+          south: mb.getSouth(),
+          west: mb.getWest(),
+          north: mb.getNorth(),
+          east: mb.getEast(),
+        },
+        preloadedOverlay.width,
+        preloadedOverlay.height,
+        0.72
+      );
+      setNaksha({
+        name: preloadedOverlay.name,
+        dataUrl: preloadedOverlay.dataUrl,
+        imgWidth: preloadedOverlay.width,
+        imgHeight: preloadedOverlay.height,
+        bounds: initialBounds,
+        opacity: 0.55,
+        rotationDeg: 0,
+        visible: true,
+        locked: false,
+      });
+      setNakshaOpen(true);
+      onConsumePreloadedOverlay?.();
+      notify(tr(langRef.current, 'nakshaLoaded'));
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [preloadedOverlay, onConsumePreloadedOverlay, notify]);
 
   const stdBadge = getActiveStandardBadge(prefs);
   const areaUnits = getActiveAreaUnits(prefs);
