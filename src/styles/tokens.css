@@ -1,44 +1,191 @@
 :root {
-  /* Survey Emerald & Cartographic Paper Palette */
-  --bg-canvas: hsl(48 24% 96%);
-  --bg-surface: #ffffff;
-  --bg-subtle: hsl(154 22% 95%);
-  --bg-tint: hsl(154 44% 92%);
-  --bg-hover: hsl(154 26% 90%);
+  /* Light / Dark Theme Primitives */
+  --zc-bg-canvas-light: hsl(44 22% 96%);
+  --zc-bg-canvas-dark: hsl(160 8% 9%);
 
-  --brand-primary: hsl(159 64% 22%);
-  --brand-primary-hover: hsl(159 68% 17%);
-  --brand-primary-soft: hsl(156 42% 90%);
-  --brand-on-primary: #ffffff;
+  --zc-bg-surface-light: #ffffff;
+  --zc-bg-surface-dark: hsl(160 8% 13%);
 
-  --accent-terra: hsl(24 72% 48%);
-  --accent-terra-soft: hsl(24 85% 94%);
-  --accent-amber: hsl(38 92% 42%);
-  --accent-amber-soft: hsl(42 92% 93%);
-  --danger: hsl(4 72% 44%);
-  --danger-soft: hsl(4 80% 95%);
+  --zc-bg-elevated-light: hsl(46 20% 98%);
+  --zc-bg-elevated-dark: hsl(160 8% 16%);
 
-  --text-primary: hsl(160 22% 14%);
-  --text-secondary: hsl(160 12% 36%);
-  --text-muted: hsl(160 9% 49%);
+  --zc-bg-subtle-light: hsl(150 16% 94%);
+  --zc-bg-subtle-dark: hsl(160 9% 17%);
 
-  --border-subtle: hsl(154 14% 86%);
-  --border-strong: hsl(156 18% 72%);
-  --focus-ring: hsl(24 84% 48%);
+  --zc-bg-tint-light: hsl(152 30% 90%);
+  --zc-bg-tint-dark: hsl(156 24% 20%);
 
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
+  --zc-bg-hover-light: hsl(152 18% 89%);
+  --zc-bg-hover-dark: hsl(160 10% 21%);
+
+  --zc-sidebar-bg-light: hsl(158 34% 13%);
+  --zc-sidebar-bg-dark: hsl(160 12% 7%);
+  --zc-sidebar-text: hsl(150 18% 86%);
+  --zc-sidebar-muted: hsl(152 10% 58%);
+  --zc-sidebar-border: rgba(255, 255, 255, 0.08);
+  --zc-sidebar-active: rgba(255, 255, 255, 0.12);
+
+  /* Brand: Deep Forest Green + Muted Sage + Warm Terracotta */
+  --zc-primary-light: hsl(158 58% 20%);
+  --zc-primary-dark: hsl(154 44% 46%);
+  --zc-primary-hover-light: hsl(158 64% 15%);
+  --zc-primary-hover-dark: hsl(154 48% 54%);
+  --zc-primary-soft-light: hsl(154 32% 91%);
+  --zc-primary-soft-dark: hsl(156 30% 19%);
+  --zc-on-primary-light: #ffffff;
+  --zc-on-primary-dark: hsl(160 22% 8%);
+
+  --zc-sage-light: hsl(146 18% 44%);
+  --zc-sage-dark: hsl(148 16% 62%);
+
+  --zc-terra-light: hsl(22 68% 46%);
+  --zc-terra-dark: hsl(24 72% 58%);
+  --zc-terra-soft-light: hsl(24 72% 93%);
+  --zc-terra-soft-dark: hsl(22 36% 18%);
+
+  --zc-amber-light: hsl(36 86% 40%);
+  --zc-amber-dark: hsl(38 82% 58%);
+  --zc-amber-soft-light: hsl(42 82% 92%);
+  --zc-amber-soft-dark: hsl(36 38% 17%);
+
+  --zc-danger-light: hsl(4 66% 44%);
+  --zc-danger-dark: hsl(4 72% 64%);
+  --zc-danger-soft-light: hsl(4 74% 94%);
+  --zc-danger-soft-dark: hsl(4 38% 18%);
+
+  --zc-text-primary-light: hsl(160 18% 13%);
+  --zc-text-primary-dark: hsl(45 14% 92%);
+  --zc-text-secondary-light: hsl(160 9% 34%);
+  --zc-text-secondary-dark: hsl(152 8% 72%);
+  --zc-text-muted-light: hsl(160 7% 47%);
+  --zc-text-muted-dark: hsl(152 6% 56%);
+
+  --zc-border-subtle-light: hsl(150 10% 86%);
+  --zc-border-subtle-dark: hsl(160 8% 23%);
+  --zc-border-strong-light: hsl(150 12% 73%);
+  --zc-border-strong-dark: hsl(160 8% 34%);
+
+  /* Base semantic tokens (light default for browsers lacking light-dark()) */
+  --bg-canvas: var(--zc-bg-canvas-light);
+  --bg-surface: var(--zc-bg-surface-light);
+  --bg-elevated: var(--zc-bg-elevated-light);
+  --bg-subtle: var(--zc-bg-subtle-light);
+  --bg-tint: var(--zc-bg-tint-light);
+  --bg-hover: var(--zc-bg-hover-light);
+  --sidebar-bg: var(--zc-sidebar-bg-light);
+
+  --brand-primary: var(--zc-primary-light);
+  --brand-primary-hover: var(--zc-primary-hover-light);
+  --brand-primary-soft: var(--zc-primary-soft-light);
+  --brand-on-primary: var(--zc-on-primary-light);
+  --accent-sage: var(--zc-sage-light);
+
+  --accent-terra: var(--zc-terra-light);
+  --accent-terra-soft: var(--zc-terra-soft-light);
+  --accent-amber: var(--zc-amber-light);
+  --accent-amber-soft: var(--zc-amber-soft-light);
+  --danger: var(--zc-danger-light);
+  --danger-soft: var(--zc-danger-soft-light);
+
+  --text-primary: var(--zc-text-primary-light);
+  --text-secondary: var(--zc-text-secondary-light);
+  --text-muted: var(--zc-text-muted-light);
+
+  --border-subtle: var(--zc-border-subtle-light);
+  --border-strong: var(--zc-border-strong-light);
+  --focus-ring: var(--accent-terra);
+
+  --shadow-sm: 0 1px 2px rgba(10, 24, 18, 0.05), 0 1px 3px rgba(10, 24, 18, 0.04);
+  --shadow-md: 0 6px 18px rgba(10, 24, 18, 0.08), 0 2px 5px rgba(10, 24, 18, 0.04);
+  --shadow-lg: 0 18px 42px rgba(10, 24, 18, 0.18);
+
+  /* Fallback for older browsers without light-dark() */
+  @media (prefers-color-scheme: dark) {
+    --bg-canvas: var(--zc-bg-canvas-dark);
+    --bg-surface: var(--zc-bg-surface-dark);
+    --bg-elevated: var(--zc-bg-elevated-dark);
+    --bg-subtle: var(--zc-bg-subtle-dark);
+    --bg-tint: var(--zc-bg-tint-dark);
+    --bg-hover: var(--zc-bg-hover-dark);
+    --sidebar-bg: var(--zc-sidebar-bg-dark);
+    --brand-primary: var(--zc-primary-dark);
+    --brand-primary-hover: var(--zc-primary-hover-dark);
+    --brand-primary-soft: var(--zc-primary-soft-dark);
+    --brand-on-primary: var(--zc-on-primary-dark);
+    --accent-sage: var(--zc-sage-dark);
+    --accent-terra: var(--zc-terra-dark);
+    --accent-terra-soft: var(--zc-terra-soft-dark);
+    --accent-amber: var(--zc-amber-dark);
+    --accent-amber-soft: var(--zc-amber-soft-dark);
+    --danger: var(--zc-danger-dark);
+    --danger-soft: var(--zc-danger-soft-dark);
+    --text-primary: var(--zc-text-primary-dark);
+    --text-secondary: var(--zc-text-secondary-dark);
+    --text-muted: var(--zc-text-muted-dark);
+    --border-subtle: var(--zc-border-subtle-dark);
+    --border-strong: var(--zc-border-strong-dark);
+  }
+
+  /* Modern adaptive tokens reacting to <meta name="color-scheme"> */
+  @supports (color: light-dark(white, black)) {
+    --bg-canvas: light-dark(var(--zc-bg-canvas-light), var(--zc-bg-canvas-dark));
+    --bg-surface: light-dark(var(--zc-bg-surface-light), var(--zc-bg-surface-dark));
+    --bg-elevated: light-dark(var(--zc-bg-elevated-light), var(--zc-bg-elevated-dark));
+    --bg-subtle: light-dark(var(--zc-bg-subtle-light), var(--zc-bg-subtle-dark));
+    --bg-tint: light-dark(var(--zc-bg-tint-light), var(--zc-bg-tint-dark));
+    --bg-hover: light-dark(var(--zc-bg-hover-light), var(--zc-bg-hover-dark));
+    --sidebar-bg: light-dark(var(--zc-sidebar-bg-light), var(--zc-sidebar-bg-dark));
+    --brand-primary: light-dark(var(--zc-primary-light), var(--zc-primary-dark));
+    --brand-primary-hover: light-dark(var(--zc-primary-hover-light), var(--zc-primary-hover-dark));
+    --brand-primary-soft: light-dark(var(--zc-primary-soft-light), var(--zc-primary-soft-dark));
+    --brand-on-primary: light-dark(var(--zc-on-primary-light), var(--zc-on-primary-dark));
+    --accent-sage: light-dark(var(--zc-sage-light), var(--zc-sage-dark));
+    --accent-terra: light-dark(var(--zc-terra-light), var(--zc-terra-dark));
+    --accent-terra-soft: light-dark(var(--zc-terra-soft-light), var(--zc-terra-soft-dark));
+    --accent-amber: light-dark(var(--zc-amber-light), var(--zc-amber-dark));
+    --accent-amber-soft: light-dark(var(--zc-amber-soft-light), var(--zc-amber-soft-dark));
+    --danger: light-dark(var(--zc-danger-light), var(--zc-danger-dark));
+    --danger-soft: light-dark(var(--zc-danger-soft-light), var(--zc-danger-soft-dark));
+    --text-primary: light-dark(var(--zc-text-primary-light), var(--zc-text-primary-dark));
+    --text-secondary: light-dark(var(--zc-text-secondary-light), var(--zc-text-secondary-dark));
+    --text-muted: light-dark(var(--zc-text-muted-light), var(--zc-text-muted-dark));
+    --border-subtle: light-dark(var(--zc-border-subtle-light), var(--zc-border-subtle-dark));
+    --border-strong: light-dark(var(--zc-border-strong-light), var(--zc-border-strong-dark));
+  }
+
+  /* Follow system preference by default, reflect manual <meta name="color-scheme"> override */
+  color-scheme: light dark;
+  accent-color: var(--brand-primary);
+  scrollbar-color: var(--border-strong) var(--bg-canvas);
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Restrained radius & spacing scale */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
   --radius-pill: 999px;
 
-  --shadow-sm: 0 1px 2px rgba(15, 42, 32, 0.05), 0 1px 3px rgba(15, 42, 32, 0.06);
-  --shadow-md: 0 6px 20px rgba(15, 42, 32, 0.08), 0 2px 6px rgba(15, 42, 32, 0.05);
-  --shadow-lg: 0 18px 42px rgba(15, 42, 32, 0.16);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
 
   --font-sans: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   --font-devanagari: 'Noto Sans Devanagari', 'Plus Jakarta Sans', sans-serif;
 
-  --header-h: 62px;
-  --bottom-nav-h: 66px;
+  --topbar-h: 54px;
+  --header-h: 54px;
+  --sidebar-w: 240px;
+  --sidebar-collapsed-w: 64px;
+  --bottom-nav-h: 62px;
 }

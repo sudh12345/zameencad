@@ -202,8 +202,42 @@ export function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+export function loadActiveProjectId(): string | null {
+  try {
+    return localStorage.getItem('zameencad_active_project_v1') || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveProjectId(id: string | null): void {
+  try {
+    if (id) localStorage.setItem('zameencad_active_project_v1', id);
+    else localStorage.removeItem('zameencad_active_project_v1');
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem('zameencad_sidebar_collapsed_v1') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveSidebarCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem('zameencad_sidebar_collapsed_v1', collapsed ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
 export function buildBackupPayload(data: {
   preferences: UnitPreferences;
+  projects?: AppBackupPayload['projects'];
   plots: SavedMapPlot[];
   batwaraProjects: SavedBatwaraProject[];
   reports: ReportDocument[];
@@ -211,7 +245,7 @@ export function buildBackupPayload(data: {
 }): AppBackupPayload {
   return {
     format: 'zameencad_portable_project',
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     ...data,
   };
@@ -261,6 +295,16 @@ function isValidHistory(x: unknown): x is HistoryRecord {
   );
 }
 
+function isValidProjectItem(x: unknown): x is NonNullable<AppBackupPayload['projects']>[number] {
+  if (!x || typeof x !== 'object') return false;
+  const p = x as Record<string, unknown>;
+  return (
+    typeof p.id === 'string' &&
+    typeof p.name === 'string' &&
+    typeof p.createdAt === 'string'
+  );
+}
+
 export function parseBackupPayload(rawText: string): AppBackupPayload | null {
   try {
     const obj = JSON.parse(rawText) as Record<string, unknown>;
@@ -276,6 +320,7 @@ export function parseBackupPayload(rawText: string): AppBackupPayload | null {
       return null;
     }
 
+    const projects = Array.isArray(obj.projects) ? obj.projects.filter(isValidProjectItem) : [];
     const plots = obj.plots.filter(isValidPlot);
     const batwaraProjects = obj.batwaraProjects.filter(isValidBatwara);
     const reports = obj.reports.filter(isValidReport);
@@ -286,9 +331,10 @@ export function parseBackupPayload(rawText: string): AppBackupPayload | null {
 
     return {
       format: 'zameencad_portable_project',
-      version: 2,
+      version: 3,
       exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
       preferences: sanitizePreferences(obj.preferences),
+      projects,
       plots,
       batwaraProjects,
       reports,

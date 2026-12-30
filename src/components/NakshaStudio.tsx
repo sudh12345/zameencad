@@ -5,7 +5,9 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Crosshair,
+  Download,
   FileText,
   FileUp,
   GitBranch,
@@ -15,6 +17,7 @@ import {
   Minimize,
   MousePointerClick,
   Plus,
+  Printer,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -159,6 +162,7 @@ export function NakshaStudio({
   const [sendingOverlay, setSendingOverlay] = useState(false);
   const [exportingSnap, setExportingSnap] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showHud, setShowHud] = useState(true);
 
   const [currentPage, setCurrentPage] = useState(0);
   const [docSize, setDocSize] = useState<{ w: number; h: number }>({ w: 1984, h: 2395 });
@@ -1248,6 +1252,49 @@ export function NakshaStudio({
                 </button>
                 <button
                   type="button"
+                  className={`btn btn-icon btn-sm${showHud ? ' btn-primary' : ''}`}
+                  aria-pressed={showHud}
+                  aria-label={tr(lang, 'nsHudOverlay')}
+                  title={tr(lang, 'nsHudOverlay')}
+                  onClick={() => setShowHud((h) => !h)}
+                >
+                  <Compass size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon btn-sm"
+                  aria-label={tr(lang, 'nsExportPng')}
+                  title={tr(lang, 'nsExportPng')}
+                  onClick={() => {
+                    const canvas = baseCanvasRef.current;
+                    if (!canvas) return;
+                    canvas.toBlob((blob) => {
+                      if (!blob) return;
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `naksha-sheet-${currentPage + 1}.png`;
+                      document.body.append(a);
+                      a.click();
+                      a.remove();
+                      setTimeout(() => URL.revokeObjectURL(url), 1500);
+                      notify(tr(lang, 'downloadedOk'));
+                    }, 'image/png');
+                  }}
+                >
+                  <Download size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon btn-sm"
+                  aria-label={tr(lang, 'nsPrintSheet')}
+                  title={tr(lang, 'nsPrintSheet')}
+                  onClick={() => window.print()}
+                >
+                  <Printer size={14} />
+                </button>
+                <button
+                  type="button"
                   className="btn btn-icon btn-sm"
                   aria-label={isFullscreen ? tr(lang, 'nsExitFullscreen') : tr(lang, 'nsFullscreen')}
                   title={isFullscreen ? tr(lang, 'nsExitFullscreen') : tr(lang, 'nsFullscreen')}
@@ -1278,6 +1325,32 @@ export function NakshaStudio({
                     </span>
                   )}
                 </div>
+              )}
+
+              {/* North Arrow Compass & Live Scale Bar HUD */}
+              {showHud && (
+                <>
+                  <div className="ns-compass-hud" aria-hidden="true" title="North Arrow">
+                    <svg width="34" height="34" viewBox="0 0 34 34" style={{ transform: `rotate(${sheetRotation}deg)` }}>
+                      <polygon points="17,3 21,17 17,14 13,17" fill="#e28d54" />
+                      <polygon points="17,31 21,17 17,20 13,17" fill="#9fb5aa" />
+                      <text x="17" y="12" textAnchor="middle" fontSize="6" fontWeight="800" fill="#fff">N</text>
+                    </svg>
+                  </div>
+                  {(() => {
+                    const ftPerPx = activeScale.feetPerDocUnit / Math.max(1e-6, fitScale * zoom);
+                    const targetFt = [10, 20, 50, 100, 200, 330, 500, 660, 1000, 2000, 5000].find(
+                      (ft) => ft / ftPerPx >= 55 && ft / ftPerPx <= 165
+                    ) ?? Math.max(1, Math.round(90 * ftPerPx));
+                    const barPx = Math.min(180, Math.max(40, targetFt / ftPerPx));
+                    return (
+                      <div className="ns-scalebar-hud" aria-hidden="true">
+                        <span>{formatNumber(targetFt, 0)} ft ({formatNumber(targetFt / 66, 1)} jarib)</span>
+                        <div className="ns-scalebar-line" style={{ width: barPx }} />
+                      </div>
+                    );
+                  })()}
+                </>
               )}
 
               <div

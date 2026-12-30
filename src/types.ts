@@ -1,11 +1,15 @@
 export type AppRoute =
-  | 'home'
+  | 'dashboard'
+  | 'projects'
+  | 'measure'
+  | 'map'
+  | 'naksha'
+  | 'batwara'
   | 'geometry'
   | 'converter'
-  | 'map'
-  | 'batwara'
   | 'report'
-  | 'records';
+  | 'records'
+  | 'settings';
 
 export type MapWorkspaceMode = 'naksha' | 'satellite';
 
@@ -25,6 +29,25 @@ export type GeometryToolId =
   | 'quad4';
 
 export type RecordsTabId = 'files' | 'cart' | 'batwara' | 'history' | 'img2pdf';
+
+export interface LandProject {
+  id: string;
+  name: string;
+  district: string;
+  anchal: string;
+  mouza: string;
+  khataNo: string;
+  khesraNo: string;
+  ownerName: string;
+  notes: string;
+  archived: boolean;
+  standardId: string;
+  plotIds: string[];
+  batwaraIds: string[];
+  reportIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface CustomUnit {
   id: string;
@@ -91,7 +114,8 @@ export interface LatLngPoint {
 export interface SavedMapPlot {
   id: string;
   name: string;
-  source: 'satellite' | 'naksha' | 'geometry' | 'sample';
+  source: 'satellite' | 'naksha' | 'geometry' | 'sample' | 'import';
+  projectId?: string;
   createdAt: string;
   areaSqFt: number;
   perimeterFt: number;
@@ -115,6 +139,7 @@ export interface BatwaraShareInput {
 export interface SavedBatwaraProject {
   id: string;
   name: string;
+  projectId?: string;
   createdAt: string;
   polygon: Point2D[];
   angleDeg: number;
@@ -156,6 +181,7 @@ export interface ReportEmbeddedMap {
 
 export interface ReportDocument {
   id: string;
+  projectId?: string;
   title: string;
   updatedAt: string;
   orientation: 'portrait' | 'landscape';
@@ -190,19 +216,21 @@ export interface ReportDocument {
 export interface HistoryRecord {
   id: string;
   createdAt: string;
-  category: 'geometry' | 'converter' | 'calculator' | 'map' | 'naksha' | 'batwara';
+  category: 'geometry' | 'converter' | 'calculator' | 'map' | 'naksha' | 'batwara' | 'project';
   title: string;
   inputsSummary: string;
   areaSqFt?: number;
   primaryResult: string;
   standardId: string;
+  projectId?: string;
 }
 
 export interface AppBackupPayload {
   format: 'zameencad_portable_project';
-  version: 2;
+  version: 2 | 3;
   exportedAt: string;
   preferences: UnitPreferences;
+  projects?: LandProject[];
   plots: SavedMapPlot[];
   batwaraProjects: SavedBatwaraProject[];
   reports: ReportDocument[];

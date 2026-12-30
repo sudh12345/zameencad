@@ -4,12 +4,14 @@ import 'leaflet/dist/leaflet.css';
 import {
   AlertTriangle,
   Crosshair,
+  Download,
   Eye,
   EyeOff,
   GitBranch,
   ImagePlus,
   Layers,
   Lock,
+  MapPin,
   MapPinPlus,
   Move,
   Redo2,
@@ -21,6 +23,7 @@ import {
   Trash2,
   Undo2,
   Unlock,
+  Upload,
 } from 'lucide-react';
 import { lengthUnitShort, localizeBreakdown, tr } from '../data/i18n';
 import type { Lang } from '../data/i18n';
@@ -33,6 +36,8 @@ import {
 } from '../data/units';
 import { areaUnitShort } from '../data/i18n';
 import type { LatLngPoint, PreloadedNakshaOverlay, SavedMapPlot, UnitPreferences } from '../types';
+import { exportPolygonsToDxf } from '../utils/dxf';
+import { exportPlotsToGeoJson, parseGeoJsonPolygons } from '../utils/geojson';
 import { calcLatLngPolygonMetrics } from '../utils/geometry';
 import { compressImageFile } from '../utils/image';
 import {
@@ -47,7 +52,7 @@ import {
   normalizeOverlayRotation,
 } from '../utils/nakshaOverlay';
 import type { GeoBoundsBox } from '../utils/nakshaOverlay';
-import { makeId } from '../utils/storage';
+import { downloadTextFile, makeId } from '../utils/storage';
 
 interface NakshaOverlayState {
   name: string;
@@ -167,8 +172,8 @@ interface Props {
   notify: (msg: string) => void;
 }
 
-type LayerMode = 'satellite' | 'street' | 'hybrid';
-type MapToolMode = 'plot' | 'edit' | 'distance';
+type LayerMode = 'satellite' | 'hybrid' | 'street' | 'terrain';
+type MapToolMode = 'plot' | 'edit' | 'distance' | 'marker';
 
 const DEFAULT_CENTER: [number, number] = [25.5941, 85.1376]; // Patna, Bihar
 const NAKSHA_PANE = 'nakshaOverlayPane';
@@ -186,10 +191,12 @@ export function SatelliteMap({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const nakshaInputRef = useRef<HTMLInputElement>(null);
+  const geoJsonInputRef = useRef<HTMLInputElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const baseLayerRef = useRef<L.TileLayer | null>(null);
   const labelsLayerRef = useRef<L.TileLayer | null>(null);
   const overlayGroupRef = useRef<L.LayerGroup | null>(null);
+  const markerGroupRef = useRef<L.LayerGroup | null>(null);
   const nakshaHandlesRef = useRef<L.LayerGroup | null>(null);
   const nakshaLayerRef = useRef<RotatableImageOverlay | null>(null);
   const nakshaUrlRef = useRef<string | null>(null);
@@ -199,6 +206,9 @@ export function SatelliteMap({
   const [layerMode, setLayerMode] = useState<LayerMode>('satellite');
   const [toolMode, setToolMode] = useState<MapToolMode>('plot');
   const [points, setPoints] = useState<LatLngPoint[]>([]);
+  const [fieldMarkers, setFieldMarkers] = useState<LatLngPoint[]>([]);
+  const [hoverCoord, setHoverCoord] = useState<LatLngPoint | null>(null);
+  const [tileError, setTileError] = useState(false);
   const [redoStack, setRedoStack] = useState<LatLngPoint[][]>([]);
   const [historyStack, setHistoryStack] = useState<LatLngPoint[][]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -309,11 +319,22 @@ export function SatelliteMap({
     pane.style.pointerEvents = 'none';
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
+    L.control.scale({ position: 'bottomleft', imperial: true, metric: true }).addTo(map);
     overlayGroupRef.current = L.layerGroup().addTo(map);
+    markerGroupRef.current = L.layerGroup().addTo(map);
     nakshaHandlesRef.current = L.layerGroup().addTo(map);
 
+    map.on('mousemove', (e: L.LeafletMouseEvent) => {
+      setHoverCoord({ lat: e.latlng.lat, lng: e.latlng.lng });
+    });
+
     map.on('click', (e: L.LeafletMouseEvent) => {
-      if (toolModeRef.current === 'edit' || blockPlotClicksRef.current) return;
+      if (blockPlotClicksRef.current) return;
+      if (toolModeRef.current === 'marker') {
+        setFieldMarkers((prev) => [...prev, { lat: e.latlng.lat, lng: e.latlng.lng }]);
+        return;
+      }
+      if (toolModeRef.current === 'edit') return;
       const next = [...pointsRef.current, { lat: e.latlng.lat, lng: e.latlng.lng }];
       setHistoryStack((h) => [...h.slice(-30), pointsRef.current]);
       setRedoStack([]);
@@ -336,19 +357,25 @@ export function SatelliteMap({
     if (labelsLayerRef.current) map.removeLayer(labelsLayerRef.current);
     labelsLayerRef.current = null;
 
+    let layer: L.TileLayer;
     if (layerMode === 'street') {
-      baseLayerRef.current = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      layer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 20,
         attribution: '&copy; OpenStreetMap contributors',
-      }).addTo(map);
+      });
+    } else if (layerMode === 'terrain') {
+      layer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        maxZoom: 17,
+        attribution: 'Map data: &copy; OpenStreetMap, SRTM | Style: &copy; OpenTopoMap',
+      });
     } else {
-      baseLayerRef.current = L.tileLayer(
+      layer = L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
         {
           maxZoom: 20,
           attribution: 'Tiles &copy; Esri — Source: Esri, Maxar, Earthstar Geographics',
         }
-      ).addTo(map);
+      );
       if (layerMode === 'hybrid') {
         labelsLayerRef.current = L.tileLayer(
           'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
@@ -356,8 +383,35 @@ export function SatelliteMap({
         ).addTo(map);
       }
     }
+    layer.on('tileerror', () => setTileError(true));
+    layer.on('load', () => setTileError(false));
+    layer.addTo(map);
+    baseLayerRef.current = layer;
     baseLayerRef.current.bringToBack();
   }, [layerMode]);
+
+  // Render dropped field reference markers
+  useEffect(() => {
+    const grp = markerGroupRef.current;
+    if (!grp) return;
+    grp.clearLayers();
+    fieldMarkers.forEach((m, idx) => {
+      const marker = L.marker([m.lat, m.lng], {
+        draggable: toolMode === 'edit',
+        icon: L.divIcon({
+          className: '',
+          html: `<div class="map-marker-pin"><span>M${idx + 1}</span></div>`,
+          iconSize: [24, 24],
+          iconAnchor: [12, 24],
+        }),
+      }).bindTooltip(`M${idx + 1}: ${m.lat.toFixed(6)}, ${m.lng.toFixed(6)}`);
+      marker.on('dragend', () => {
+        const ll = marker.getLatLng();
+        setFieldMarkers((prev) => prev.map((item, i) => (i === idx ? { lat: ll.lat, lng: ll.lng } : item)));
+      });
+      marker.addTo(grp);
+    });
+  }, [fieldMarkers, toolMode]);
 
   // Synchronize rotatable Mauza Naksha image overlay & SW/NE alignment handles
   useEffect(() => {
@@ -694,6 +748,69 @@ export function SatelliteMap({
     notify(tr(lang, 'mapSavedPlot'));
   };
 
+  const handleExportGeoJson = () => {
+    if (points.length < 3) {
+      notify(tr(lang, 'mapNeedPoints'));
+      return;
+    }
+    const fc = exportPlotsToGeoJson([buildSavedPlot()]);
+    downloadTextFile(
+      `${(khesraNo || plotName || 'zameencad_plot').replaceAll(/\s+/g, '_')}.geojson`,
+      JSON.stringify(fc, null, 2),
+      'application/geo+json'
+    );
+    notify(tr(lang, 'geoJsonExported'));
+  };
+
+  const handleExportDxf = () => {
+    if (points.length < 3 || metrics.localFt.length < 3) {
+      notify(tr(lang, 'mapNeedPoints'));
+      return;
+    }
+    const dxf = exportPolygonsToDxf(
+      [
+        {
+          name: khesraNo || plotName || 'PLOT',
+          layer: 'GIS_PLOT',
+          points: metrics.localFt,
+          closed: true,
+          areaLabel: `${formatNumber(metrics.sqFt, 1)} sqft`,
+          colorIndex: 3,
+        },
+      ],
+      'ft'
+    );
+    downloadTextFile(
+      `${(khesraNo || plotName || 'zameencad_plot').replaceAll(/\s+/g, '_')}.dxf`,
+      dxf,
+      'application/dxf'
+    );
+    notify(tr(lang, 'batDxfExported'));
+  };
+
+  const handleImportGeoJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const parsed = typeof reader.result === 'string' ? parseGeoJsonPolygons(reader.result) : [];
+      if (parsed.length === 0) {
+        notify(tr(lang, 'geoJsonEmpty'));
+        return;
+      }
+      const first = parsed[0];
+      commitPoints(first.coordinates);
+      if (first.name) setPlotName(first.name);
+      mapRef.current?.fitBounds(
+        L.latLngBounds(first.coordinates.map((p) => [p.lat, p.lng] as [number, number])),
+        { padding: [60, 60], maxZoom: 19 }
+      );
+      notify(`${tr(lang, 'geoJsonImported')} (${first.coordinates.length} pts)`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   return (
     <div>
       <div className="page-header">
@@ -702,6 +819,10 @@ export function SatelliteMap({
           <p>{tr(lang, 'mapDesc')}</p>
         </div>
         <div className="row">
+          <button type="button" className="btn btn-sm" onClick={() => geoJsonInputRef.current?.click()}>
+            <Upload size={14} aria-hidden="true" /> {tr(lang, 'importGeoJson')}
+          </button>
+          <input ref={geoJsonInputRef} type="file" accept=".geojson,.json" hidden onChange={handleImportGeoJson} />
           <button type="button" className="btn btn-sm" onClick={loadSampleFieldOnMap}>
             {tr(lang, 'mapDropDemo')}
           </button>
@@ -735,7 +856,9 @@ export function SatelliteMap({
                 type="button"
                 className="gps-pill"
                 onClick={() =>
-                  setLayerMode((m) => (m === 'satellite' ? 'hybrid' : m === 'hybrid' ? 'street' : 'satellite'))
+                  setLayerMode((m) =>
+                    m === 'satellite' ? 'hybrid' : m === 'hybrid' ? 'street' : m === 'street' ? 'terrain' : 'satellite'
+                  )
                 }
               >
                 <Layers size={13} aria-hidden="true" />
@@ -743,13 +866,29 @@ export function SatelliteMap({
                   ? tr(lang, 'mapLayerSatellite')
                   : layerMode === 'hybrid'
                     ? tr(lang, 'mapLayerHybrid')
-                    : tr(lang, 'mapLayerStreet')}
+                    : layerMode === 'street'
+                      ? tr(lang, 'mapLayerStreet')
+                      : tr(lang, 'mapLayerTerrain')}
               </button>
               <button type="button" className="gps-pill" onClick={handleLocate}>
                 {tr(lang, 'mapLocateMe')}
               </button>
             </div>
           </div>
+
+          {tileError && (
+            <div className="map-status-banner" role="status">
+              <AlertTriangle size={12} aria-hidden="true" style={{ marginRight: 5, verticalAlign: '-2px' }} />
+              {tr(lang, 'mapTileWarn')}
+            </div>
+          )}
+
+          {hoverCoord && (
+            <div className="map-coord-pill" aria-hidden="true">
+              {hoverCoord.lat.toFixed(6)}, {hoverCoord.lng.toFixed(6)}
+              {fieldMarkers.length > 0 ? ` · ${fieldMarkers.length} M` : ''}
+            </div>
+          )}
 
           <input
             ref={nakshaInputRef}
@@ -793,6 +932,9 @@ export function SatelliteMap({
             <button type="button" className="map-tool-btn" aria-pressed={toolMode === 'distance'} onClick={() => setToolMode('distance')}>
               <Route size={15} aria-hidden="true" /> {tr(lang, 'mapToolDistance')}
             </button>
+            <button type="button" className="map-tool-btn" aria-pressed={toolMode === 'marker'} onClick={() => setToolMode('marker')}>
+              <MapPin size={15} aria-hidden="true" /> {tr(lang, 'mapToolMarker')}
+            </button>
             <button
               type="button"
               className="map-tool-btn"
@@ -812,8 +954,11 @@ export function SatelliteMap({
             <button
               type="button"
               className="map-tool-btn"
-              disabled={points.length === 0}
-              onClick={() => commitPoints([])}
+              disabled={points.length === 0 && fieldMarkers.length === 0}
+              onClick={() => {
+                commitPoints([]);
+                setFieldMarkers([]);
+              }}
               title={tr(lang, 'mapToolClear')}
               aria-label={tr(lang, 'mapToolClear')}
             >
@@ -1049,6 +1194,17 @@ export function SatelliteMap({
             >
               <GitBranch size={15} aria-hidden="true" /> {tr(lang, 'openInBatwara')}
             </button>
+            <div className="grid-2" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-sm" disabled={points.length < 3} onClick={handleExportGeoJson}>
+                <Download size={13} aria-hidden="true" /> GeoJSON
+              </button>
+              <button type="button" className="btn btn-sm" disabled={points.length < 3} onClick={handleExportDxf}>
+                <Download size={13} aria-hidden="true" /> DXF
+              </button>
+            </div>
+            <p className="muted-note" style={{ fontSize: '0.72rem', lineHeight: 1.35 }}>
+              {tr(lang, 'mapOfflineNote')}
+            </p>
           </div>
         </aside>
       </div>
