@@ -293,3 +293,85 @@ export function computeViewportRenderScale(
     renderScale: fitScale * zoom * effectiveDpr,
   };
 }
+
+/**
+ * Soft-clamps sheet pan offset so at least `minOverlapRatio` (default 25%) of
+ * the stage overlaps the rendered sheet and users can never lose the Naksha off-screen.
+ */
+export function clampPanToBounds(
+  stageW: number,
+  stageH: number,
+  baseCssW: number,
+  baseCssH: number,
+  zoom: number,
+  pan: Point2D,
+  minOverlapRatio = 0.25
+): Point2D {
+  const safeW = Math.max(1, stageW);
+  const safeH = Math.max(1, stageH);
+  const sheetW = Math.max(1, baseCssW * zoom);
+  const sheetH = Math.max(1, baseCssH * zoom);
+
+  const minOverlapX = Math.min(sheetW * 0.5, safeW * minOverlapRatio);
+  const minOverlapY = Math.min(sheetH * 0.5, safeH * minOverlapRatio);
+
+  const baseOriginX = (safeW - baseCssW) / 2;
+  const baseOriginY = (safeH - baseCssH) / 2;
+
+  const minOriginX = minOverlapX - sheetW;
+  const maxOriginX = safeW - minOverlapX;
+  const minOriginY = minOverlapY - sheetH;
+  const maxOriginY = safeH - minOverlapY;
+
+  const originX = Math.min(maxOriginX, Math.max(minOriginX, baseOriginX + pan.x));
+  const originY = Math.min(maxOriginY, Math.max(minOriginY, baseOriginY + pan.y));
+
+  return {
+    x: originX - baseOriginX,
+    y: originY - baseOriginY,
+  };
+}
+
+/**
+ * Anchors zooming around an arbitrary viewport pixel `(focalX, focalY)` so the
+ * exact sheet coordinate beneath that pixel remains stationary across zoom changes.
+ */
+export function zoomAtViewportPoint(
+  stageW: number,
+  stageH: number,
+  baseCssW: number,
+  baseCssH: number,
+  currentZoom: number,
+  currentPan: Point2D,
+  nextZoom: number,
+  focalX: number,
+  focalY: number,
+  minZoom = 0.5,
+  maxZoom = 14
+): { zoom: number; pan: Point2D } {
+  const safeCurZoom = Math.max(1e-4, currentZoom);
+  const clampedNextZoom = Math.min(maxZoom, Math.max(minZoom, nextZoom));
+
+  const baseOriginX = (stageW - baseCssW) / 2;
+  const baseOriginY = (stageH - baseCssH) / 2;
+
+  const originX = baseOriginX + currentPan.x;
+  const originY = baseOriginY + currentPan.y;
+
+  const localX = (focalX - originX) / safeCurZoom;
+  const localY = (focalY - originY) / safeCurZoom;
+
+  const newOriginX = focalX - localX * clampedNextZoom;
+  const newOriginY = focalY - localY * clampedNextZoom;
+
+  const rawPan = {
+    x: newOriginX - baseOriginX,
+    y: newOriginY - baseOriginY,
+  };
+
+  return {
+    zoom: clampedNextZoom,
+    pan: clampPanToBounds(stageW, stageH, baseCssW, baseCssH, clampedNextZoom, rawPan),
+  };
+}
+

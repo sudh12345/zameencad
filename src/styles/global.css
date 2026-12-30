@@ -1349,19 +1349,173 @@ dialog.app-dialog::backdrop {
   overflow: visible;
 }
 
-.ns-touch-loupe {
+.ns-stage-shell.is-fullscreen {
   position: fixed;
+  inset: 0;
+  z-index: 60;
+  width: 100vw;
+  height: 100dvh;
+  border-radius: 0;
+  border: 0;
+}
+
+.ns-stage-shell.is-fullscreen .ns-stage {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.ns-center-reticle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
   transform: translate(-50%, -50%);
   width: 44px;
   height: 44px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.92);
-  border: 2px solid var(--accent-terra);
+  pointer-events: none;
+  z-index: 1000;
   display: grid;
   place-items: center;
-  box-shadow: var(--shadow-lg);
+}
+
+.ns-center-reticle::before,
+.ns-center-reticle::after {
+  content: '';
+  position: absolute;
+  background: #d96b27;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+  border-radius: 2px;
+}
+
+.ns-center-reticle::before {
+  width: 30px;
+  height: 2.5px;
+}
+
+.ns-center-reticle::after {
+  width: 2.5px;
+  height: 30px;
+}
+
+.ns-center-reticle-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #145c43;
+  border: 1.5px solid #fff;
+  box-shadow: 0 0 0 1.5px rgba(217, 107, 39, 0.9);
+  position: relative;
+  z-index: 1;
+}
+
+.ns-drop-bar {
+  position: absolute;
+  bottom: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1002;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ns-drop-btn {
+  min-block-size: 46px;
+  padding: 8px 22px;
+  border-radius: var(--radius-pill);
+  border: 2px solid #fff;
+  background: var(--accent-terra);
+  color: #fff;
+  font-size: 0.92rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+}
+
+.ns-drop-btn:hover {
+  background: hsl(24 76% 42%);
+}
+
+.ns-hud-pill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1002;
+  background: rgba(15, 38, 29, 0.9);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: var(--radius-pill);
+  padding: 5px 14px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: var(--shadow-md);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ns-touch-loupe {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  background: #fff;
+  border: 3px solid var(--accent-terra);
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   pointer-events: none;
   z-index: 1200;
+}
+
+.ns-touch-loupe canvas {
+  display: block;
+  width: 84px;
+  height: 84px;
+}
+
+.ns-touch-loupe-cross {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.ns-touch-loupe-cross::before,
+.ns-touch-loupe-cross::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(217, 107, 39, 0.85);
+}
+
+.ns-touch-loupe-cross::before {
+  width: 22px;
+  height: 1.5px;
+}
+
+.ns-touch-loupe-cross::after {
+  width: 1.5px;
+  height: 22px;
+}
+
+@media (max-width: 560px) {
+  .ns-drop-bar {
+    bottom: 62px;
+  }
+  .ns-drop-btn {
+    min-block-size: 44px;
+    padding: 8px 18px;
+    font-size: 0.86rem;
+  }
 }
 
 /* ==================== Batwara CAD Canvas ==================== */

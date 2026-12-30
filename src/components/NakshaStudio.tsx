@@ -11,7 +11,10 @@ import {
   GitBranch,
   Hand,
   MapPinPlus,
-  Maximize2,
+  Maximize,
+  Minimize,
+  MousePointerClick,
+  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -19,6 +22,7 @@ import {
   Ruler,
   Satellite,
   Save,
+  Scan,
   Trash2,
   Undo2,
   ZoomIn,
@@ -49,6 +53,7 @@ import {
   BIHAR_NAKSHA_SCALE_PRESETS,
   calcNakshaDocMetrics,
   calibrateScaleFromTwoPoints,
+  clampPanToBounds,
   computeViewportRenderScale,
   createPresetPageScale,
   DEFAULT_NAKSHA_PRESET_ID,
@@ -57,6 +62,7 @@ import {
   getNakshaScalePreset,
   getPageScaleForIndex,
   getRotatedSize,
+  zoomAtViewportPoint,
 } from '../utils/nakshaScale';
 import type { NakshaPageScale, NakshaScalePresetId, SheetRotation } from '../utils/nakshaScale';
 import { makeId } from '../utils/storage';
@@ -70,6 +76,10 @@ const PLOT_COLORS = ['#145c43', '#d96b27', '#2563eb', '#be185d', '#0d9488', '#b4
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 14;
 const HD_ZOOM_THRESHOLD = 1.5;
+const PAN_THRESHOLD_PX = 8;
+const DOUBLE_TAP_MS = 320;
+const LOUPE_SIZE = 84;
+const LOUPE_MAG = 2.5;
 
 interface ActiveDoc {
   kind: 'pdf' | 'image';
@@ -81,6 +91,13 @@ interface ActiveDoc {
   loadingTask?: pdfjsLib.PDFDocumentLoadingTask;
   imageEl?: HTMLImageElement;
   imageUrl?: string;
+}
+
+interface HdRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
 }
 
 interface Props {
@@ -98,6 +115,11 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
+function detectTouchPrimary(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(pointer: coarse)').matches;
+}
+
 export function NakshaStudio({
   lang,
   prefs,
@@ -112,23 +134,31 @@ export function NakshaStudio({
   const stageRef = useRef<HTMLDivElement>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement>(null);
   const hiResCanvasRef = useRef<HTMLCanvasElement>(null);
+  const loupeCanvasRef = useRef<HTMLCanvasElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
   const activeRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const hiResRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const hiResTimerRef = useRef<number | null>(null);
+  const hdRectRef = useRef<HdRect | null>(null);
   const activeDocRef = useRef<ActiveDoc | null>(null);
+
+  // Gesture refs
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchStartRef = useRef<{ dist: number; zoom: number; pan: Point2D; mid: Point2D } | null>(null);
+  const pinchRef = useRef<{ dist: number; zoom: number; pan: Point2D; midX: number; midY: number } | null>(null);
+  const wasPinchingRef = useRef(false);
   const panStartRef = useRef<{ clientX: number; clientY: number; pan: Point2D } | null>(null);
-  const dragVertexRef = useRef<number | null>(null);
+  const isPanningRef = useRef(false);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const dragVertexRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
 
   const [sessionHydrated, setSessionHydrated] = useState(false);
   const [doc, setDoc] = useState<ActiveDoc | null>(null);
   const [loadingDoc, setLoadingDoc] = useState(false);
   const [sendingOverlay, setSendingOverlay] = useState(false);
   const [exportingSnap, setExportingSnap] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [currentPage, setCurrentPage] = useState(0);
   const [docSize, setDocSize] = useState<{ w: number; h: number }>({ w: 1984, h: 2395 });
@@ -140,11 +170,13 @@ export function NakshaStudio({
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 800, h: 560 });
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
-  const [hdActive, setHdActive] = useState(false);
+  const [hdReady, setHdReady] = useState(false);
 
   const [tool, setTool] = useState<NakshaToolMode>('plot');
+  const [aimMode, setAimMode] = useState<boolean>(() => detectTouchPrimary());
   const [edgeUnit, setEdgeUnit] = useState<'ft' | 'kadi' | 'jarib' | 'm' | 'laggi'>('ft');
   const [activePoints, setActivePoints] = useState<Point2D[]>([]);
+  const [selectedVertexIdx, setSelectedVertexIdx] = useState<number | null>(null);
   const [undoStack, setUndoStack] = useState<Point2D[][]>([]);
   const [redoStack, setRedoStack] = useState<Point2D[][]>([]);
 
@@ -155,7 +187,7 @@ export function NakshaStudio({
 
   const [plotName, setPlotName] = useState('');
   const [khesraNo, setKhesraNo] = useState('');
-  const [touchLoupe, setTouchLoupe] = useState<{ screenX: number; screenY: number; docPt: Point2D } | null>(null);
+  const [touchLoupe, setTouchLoupe] = useState<{ screenX: number; screenY: number } | null>(null);
 
   const sheetRotation: SheetRotation = rotations[currentPage] ?? 0;
   const activeScale = getPageScaleForIndex(
@@ -180,6 +212,12 @@ export function NakshaStudio({
   const baseCssW = Math.max(1, dispDocSize.width * fitScale);
   const baseCssH = Math.max(1, dispDocSize.height * fitScale);
 
+  // Keep latest view metrics in a ref for native non-passive wheel listener
+  const viewRef = useRef({ stageW: stageSize.w, stageH: stageSize.h, baseCssW, baseCssH, zoom, pan, hasDoc: Boolean(doc) });
+  useEffect(() => {
+    viewRef.current = { stageW: stageSize.w, stageH: stageSize.h, baseCssW, baseCssH, zoom, pan, hasDoc: Boolean(doc) };
+  }, [stageSize.w, stageSize.h, baseCssW, baseCssH, zoom, pan, doc]);
+
   const metrics = useMemo(
     () => calcNakshaDocMetrics(activePoints, activeScale.feetPerDocUnit),
     [activePoints, activeScale.feetPerDocUnit]
@@ -197,7 +235,9 @@ export function NakshaStudio({
     [tracedPlots, currentPage]
   );
 
-  // Helper to convert ActiveDoc cleanup safely
+  const safeSelectedIdx =
+    selectedVertexIdx !== null && selectedVertexIdx < activePoints.length ? selectedVertexIdx : null;
+
   const cleanupDoc = (old: ActiveDoc | null) => {
     if (!old) return;
     activeRenderTaskRef.current?.cancel();
@@ -218,7 +258,17 @@ export function NakshaStudio({
     };
   }, []);
 
-  // Track stage dimensions via ResizeObserver
+  // Close fullscreen with Escape
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFullscreen]);
+
+  // Track stage dimensions via ResizeObserver (recomputes cleanly on fullscreen toggle too)
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -230,46 +280,75 @@ export function NakshaStudio({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [doc]);
+  }, [doc, isFullscreen]);
 
-  const openPersistedDoc = useCallback(
-    async (persisted: PersistedNakshaDoc): Promise<ActiveDoc> => {
-      if (persisted.kind === 'pdf') {
-        const loadingTask = pdfjsLib.getDocument({ data: persisted.bytes.slice(0) });
-        const pdfDoc = await loadingTask.promise;
-        return {
-          kind: 'pdf',
-          name: persisted.name,
-          mimeType: persisted.mimeType || 'application/pdf',
-          pageCount: pdfDoc.numPages,
-          bytes: persisted.bytes,
-          pdfDoc,
-          loadingTask,
-        };
-      }
-      const blob = new Blob([persisted.bytes], { type: persisted.mimeType || 'image/png' });
-      const imageUrl = URL.createObjectURL(blob);
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => {
-          URL.revokeObjectURL(imageUrl);
-          reject(new Error('Image decode failed'));
-        };
-        el.src = imageUrl;
-      });
+  // Native non-passive wheel listener so e.preventDefault() stops page scrolling while zooming around cursor
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const v = viewRef.current;
+      if (!v.hasDoc) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const focalX = e.clientX - rect.left;
+      const focalY = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const next = zoomAtViewportPoint(
+        v.stageW,
+        v.stageH,
+        v.baseCssW,
+        v.baseCssH,
+        v.zoom,
+        v.pan,
+        v.zoom * factor,
+        focalX,
+        focalY,
+        MIN_ZOOM,
+        MAX_ZOOM
+      );
+      setZoom(next.zoom);
+      setPan(next.pan);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [doc, isFullscreen]);
+
+  const openPersistedDoc = useCallback(async (persisted: PersistedNakshaDoc): Promise<ActiveDoc> => {
+    if (persisted.kind === 'pdf') {
+      const loadingTask = pdfjsLib.getDocument({ data: persisted.bytes.slice(0) });
+      const pdfDoc = await loadingTask.promise;
       return {
-        kind: 'image',
+        kind: 'pdf',
         name: persisted.name,
-        mimeType: persisted.mimeType || 'image/png',
-        pageCount: 1,
+        mimeType: persisted.mimeType || 'application/pdf',
+        pageCount: pdfDoc.numPages,
         bytes: persisted.bytes,
-        imageEl: img,
-        imageUrl,
+        pdfDoc,
+        loadingTask,
       };
-    },
-    []
-  );
+    }
+    const blob = new Blob([persisted.bytes], { type: persisted.mimeType || 'image/png' });
+    const imageUrl = URL.createObjectURL(blob);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => {
+        URL.revokeObjectURL(imageUrl);
+        reject(new Error('Image decode failed'));
+      };
+      el.src = imageUrl;
+    });
+    return {
+      kind: 'image',
+      name: persisted.name,
+      mimeType: persisted.mimeType || 'image/png',
+      pageCount: 1,
+      bytes: persisted.bytes,
+      imageEl: img,
+      imageUrl,
+    };
+  }, []);
 
   // Hydrate last opened Naksha document & state from IndexedDB on mount
   useEffect(() => {
@@ -306,24 +385,22 @@ export function NakshaStudio({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPersistedDoc]);
 
-  // Persist session metadata (current page, rotations, per-page scales, traced plots)
   useEffect(() => {
     if (!sessionHydrated || !doc) return;
-    void saveNakshaState({
-      currentPage,
-      rotations,
-      pageScales,
-      tracedPlots,
-    });
+    void saveNakshaState({ currentPage, rotations, pageScales, tracedPlots });
   }, [sessionHydrated, doc, currentPage, rotations, pageScales, tracedPlots]);
 
-  // Load page natural dimensions & render fit-to-screen base canvas
+  // Render fit-to-screen base canvas (clears stale HD overlay only when doc/page/rotation changes)
   useEffect(() => {
     const canvas = baseCanvasRef.current;
+    const hiCanvas = hiResCanvasRef.current;
+    if (hiCanvas) {
+      hiCanvas.style.display = 'none';
+      hdRectRef.current = null;
+    }
     if (!doc || !canvas) return;
 
     let cancelled = false;
-    setHdActive(false);
 
     (async () => {
       if (doc.kind === 'pdf' && doc.pdfDoc) {
@@ -356,7 +433,7 @@ export function NakshaStudio({
         try {
           await task.promise;
         } catch {
-          // Render cancelled — safe to ignore
+          // cancelled
         }
       } else if (doc.kind === 'image' && doc.imageEl) {
         const iw = doc.imageEl.naturalWidth || doc.imageEl.width;
@@ -385,6 +462,7 @@ export function NakshaStudio({
         ctx.drawImage(doc.imageEl, 0, 0, iw, ih);
         ctx.restore();
       }
+      if (!cancelled) setHdReady(false);
     })();
 
     return () => {
@@ -393,7 +471,7 @@ export function NakshaStudio({
     };
   }, [doc, currentPage, sheetRotation, stageSize.w, stageSize.h]);
 
-  // High-zoom crisp viewport re-render for PDFs (debounced ~150ms, capped at 2048x2048)
+  // High-zoom crisp viewport re-render via offscreen buffer (keeps previous HD canvas visible until swap!)
   useEffect(() => {
     const hiCanvas = hiResCanvasRef.current;
     if (!hiCanvas) return;
@@ -406,7 +484,7 @@ export function NakshaStudio({
     if (!doc || doc.kind !== 'pdf' || !doc.pdfDoc || zoom <= HD_ZOOM_THRESHOLD) {
       hiResRenderTaskRef.current?.cancel();
       hiCanvas.style.display = 'none';
-      setHdActive(false);
+      hdRectRef.current = null;
       return;
     }
 
@@ -414,7 +492,6 @@ export function NakshaStudio({
     hiResTimerRef.current = window.setTimeout(async () => {
       if (cancelled || !doc.pdfDoc || !hiCanvas) return;
 
-      // Visible rect in base CSS coordinates inside the sheet (origin centered on stage)
       const originX = (stageSize.w - baseCssW) / 2 + pan.x;
       const originY = (stageSize.h - baseCssH) / 2 + pan.y;
       const visLeft = clamp(-originX / zoom, 0, baseCssW);
@@ -424,11 +501,7 @@ export function NakshaStudio({
       const visW = visRight - visLeft;
       const visH = visBottom - visTop;
 
-      if (visW < 4 || visH < 4) {
-        hiCanvas.style.display = 'none';
-        setHdActive(false);
-        return;
-      }
+      if (visW < 4 || visH < 4) return;
 
       const { effectiveDpr, pixelW, pixelH, renderScale } = computeViewportRenderScale(
         fitScale,
@@ -439,12 +512,10 @@ export function NakshaStudio({
         2048
       );
 
-      hiCanvas.width = pixelW;
-      hiCanvas.height = pixelH;
-      hiCanvas.style.left = `${visLeft}px`;
-      hiCanvas.style.top = `${visTop}px`;
-      hiCanvas.style.width = `${visW}px`;
-      hiCanvas.style.height = `${visH}px`;
+      // Render into offscreen buffer so existing HD canvas stays crisp & visible during pan/zoom
+      const offscreen = document.createElement('canvas');
+      offscreen.width = pixelW;
+      offscreen.height = pixelH;
 
       try {
         const page = await doc.pdfDoc.getPage(currentPage + 1);
@@ -458,16 +529,29 @@ export function NakshaStudio({
 
         hiResRenderTaskRef.current?.cancel();
         const task = page.render({
-          canvas: hiCanvas,
+          canvas: offscreen,
           viewport,
           transform: [1, 0, 0, 1, -offX, -offY],
         });
         hiResRenderTaskRef.current = task;
         await task.promise;
-        if (!cancelled) {
-          hiCanvas.style.display = 'block';
-          setHdActive(true);
+        if (cancelled) return;
+
+        // Atomic swap onto visible HD overlay canvas
+        hiCanvas.width = pixelW;
+        hiCanvas.height = pixelH;
+        const ctx = hiCanvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, pixelW, pixelH);
+          ctx.drawImage(offscreen, 0, 0);
         }
+        hiCanvas.style.left = `${visLeft}px`;
+        hiCanvas.style.top = `${visTop}px`;
+        hiCanvas.style.width = `${visW}px`;
+        hiCanvas.style.height = `${visH}px`;
+        hiCanvas.style.display = 'block';
+        hdRectRef.current = { left: visLeft, top: visTop, width: visW, height: visH };
+        setHdReady(true);
       } catch {
         // Cancelled or interrupted render
       }
@@ -479,6 +563,51 @@ export function NakshaStudio({
       hiResRenderTaskRef.current?.cancel();
     };
   }, [doc, currentPage, sheetRotation, pageNativeRotation, zoom, pan.x, pan.y, fitScale, stageSize.w, stageSize.h, baseCssW, baseCssH]);
+
+  const drawLoupePreview = (docPt: Point2D) => {
+    const loupe = loupeCanvasRef.current;
+    const baseCanvas = baseCanvasRef.current;
+    if (!loupe || !baseCanvas) return;
+    const ctx = loupe.getContext('2d');
+    if (!ctx) return;
+
+    const dispPt = docToDisplay(docPt, docSize.w, docSize.h, sheetRotation);
+    const svgX = dispPt.x * fitScale;
+    const svgY = dispPt.y * fitScale;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, LOUPE_SIZE, LOUPE_SIZE);
+
+    const hiCanvas = hiResCanvasRef.current;
+    const hr = hdRectRef.current;
+    const useHd =
+      hiCanvas &&
+      hr &&
+      hiCanvas.style.display !== 'none' &&
+      svgX >= hr.left &&
+      svgX <= hr.left + hr.width &&
+      svgY >= hr.top &&
+      svgY <= hr.top + hr.height;
+
+    const effZoom = zoom * LOUPE_MAG;
+    const srcCssSpan = LOUPE_SIZE / effZoom;
+
+    if (useHd && hiCanvas && hr) {
+      const scaleX = hiCanvas.width / hr.width;
+      const scaleY = hiCanvas.height / hr.height;
+      const sx = (svgX - hr.left - srcCssSpan / 2) * scaleX;
+      const sy = (svgY - hr.top - srcCssSpan / 2) * scaleY;
+      ctx.drawImage(hiCanvas, sx, sy, srcCssSpan * scaleX, srcCssSpan * scaleY, 0, 0, LOUPE_SIZE, LOUPE_SIZE);
+    } else {
+      const scaleX = baseCanvas.width / baseCssW;
+      const scaleY = baseCanvas.height / baseCssH;
+      const sx = (svgX - srcCssSpan / 2) * scaleX;
+      const sy = (svgY - srcCssSpan / 2) * scaleY;
+      ctx.drawImage(baseCanvas, sx, sy, srcCssSpan * scaleX, srcCssSpan * scaleY, 0, 0, LOUPE_SIZE, LOUPE_SIZE);
+    }
+  };
+
+  const hdActive = hdReady && zoom > HD_ZOOM_THRESHOLD && doc?.kind === 'pdf';
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -507,11 +636,13 @@ export function NakshaStudio({
       setPageScales({});
       setTracedPlots([]);
       setActivePoints([]);
+      setSelectedVertexIdx(null);
       setUndoStack([]);
       setRedoStack([]);
       setCalPoints([]);
       setZoom(1);
       setPan({ x: 0, y: 0 });
+      setHdReady(false);
       setTool(isPdf ? 'plot' : 'calibrate');
 
       await saveNakshaDoc({ ...persisted, bytes: rawBytes.slice(0) });
@@ -527,7 +658,9 @@ export function NakshaStudio({
   const handleClearFile = async () => {
     cleanupDoc(activeDocRef.current);
     setDoc(null);
+    setIsFullscreen(false);
     setActivePoints([]);
+    setSelectedVertexIdx(null);
     setUndoStack([]);
     setRedoStack([]);
     setCalPoints([]);
@@ -537,6 +670,7 @@ export function NakshaStudio({
     setCurrentPage(0);
     setZoom(1);
     setPan({ x: 0, y: 0 });
+    setHdReady(false);
     await clearNakshaSession();
   };
 
@@ -546,13 +680,34 @@ export function NakshaStudio({
     setActivePoints(next);
   };
 
+  const deleteVertexAt = (idx: number) => {
+    if (idx < 0 || idx >= activePoints.length) return;
+    commitPoints(activePoints.filter((_, i) => i !== idx));
+    setSelectedVertexIdx(null);
+    notify(tr(lang, 'nsVertexRemoved'));
+  };
+
   const resetView = () => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
   };
 
-  const zoomBy = (factor: number) => {
-    setZoom((prev) => clamp(prev * factor, MIN_ZOOM, MAX_ZOOM));
+  const zoomAtCenter = (factor: number) => {
+    const next = zoomAtViewportPoint(
+      stageSize.w,
+      stageSize.h,
+      baseCssW,
+      baseCssH,
+      zoom,
+      pan,
+      zoom * factor,
+      stageSize.w / 2,
+      stageSize.h / 2,
+      MIN_ZOOM,
+      MAX_ZOOM
+    );
+    setZoom(next.zoom);
+    setPan(next.pan);
   };
 
   const switchPage = (targetPage: number) => {
@@ -561,6 +716,7 @@ export function NakshaStudio({
     if (next === currentPage) return;
     setCurrentPage(next);
     setActivePoints([]);
+    setSelectedVertexIdx(null);
     setUndoStack([]);
     setRedoStack([]);
     setCalPoints([]);
@@ -579,35 +735,38 @@ export function NakshaStudio({
     return displayToDoc({ x: dispX, y: dispY }, docSize.w, docSize.h, sheetRotation);
   };
 
+  const stageCenterToDocPoint = (): Point2D | null => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    const rect = stage.getBoundingClientRect();
+    return clientToDocPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  };
+
   const docToSvgPoint = (pt: Point2D): Point2D => {
     const d = docToDisplay(pt, docSize.w, docSize.h, sheetRotation);
     return { x: d.x * fitScale, y: d.y * fitScale };
   };
 
-  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!doc) return;
-    e.preventDefault();
-    const stage = stageRef.current;
-    if (!stage) return;
-    const rect = stage.getBoundingClientRect();
-    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-    const nextZoom = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM);
-    if (nextZoom === zoom) return;
+  const placeDocumentPoint = (dp: Point2D) => {
+    if (tool === 'calibrate') {
+      if (calPoints.length === 0) {
+        setCalPoints([dp]);
+      } else if (calPoints.length === 1) {
+        setCalPoints([calPoints[0], dp]);
+        setCalDialogOpen(true);
+      } else {
+        setCalPoints([dp]);
+      }
+      return;
+    }
+    commitPoints([...activePoints, dp]);
+    setSelectedVertexIdx(activePoints.length);
+  };
 
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    const originX = (rect.width - baseCssW) / 2 + pan.x;
-    const originY = (rect.height - baseCssH) / 2 + pan.y;
-    const localX = (mx - originX) / zoom;
-    const localY = (my - originY) / zoom;
-
-    const newOriginX = mx - localX * nextZoom;
-    const newOriginY = my - localY * nextZoom;
-    setZoom(nextZoom);
-    setPan({
-      x: newOriginX - (rect.width - baseCssW) / 2,
-      y: newOriginY - (rect.height - baseCssH) / 2,
-    });
+  const handleDropCenterPoint = () => {
+    const dp = stageCenterToDocPoint();
+    if (!dp) return;
+    placeDocumentPoint(dp);
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -615,23 +774,28 @@ export function NakshaStudio({
     e.currentTarget.setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+    isPanningRef.current = false;
 
-    if (pointersRef.current.size === 2) {
+    if (pointersRef.current.size >= 2) {
+      wasPinchingRef.current = true;
       const pts = Array.from(pointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      pinchStartRef.current = {
+      const rect = e.currentTarget.getBoundingClientRect();
+      pinchRef.current = {
         dist: Math.max(10, dist),
         zoom,
         pan: { ...pan },
-        mid: { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 },
+        midX: (pts[0].x + pts[1].x) / 2 - rect.left,
+        midY: (pts[0].y + pts[1].y) / 2 - rect.top,
       };
       panStartRef.current = null;
+      dragVertexRef.current = null;
+      setTouchLoupe(null);
       return;
     }
 
-    if (tool === 'pan' || e.button === 1) {
-      panStartRef.current = { clientX: e.clientX, clientY: e.clientY, pan: { ...pan } };
-    }
+    // Always allow 1-finger drag-to-pan across Pan, Plot, Distance, and Calibrate modes
+    panStartRef.current = { clientX: e.clientX, clientY: e.clientY, pan: { ...pan } };
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -640,16 +804,35 @@ export function NakshaStudio({
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    if (pointersRef.current.size === 2 && pinchStartRef.current) {
+    // Focal-point two-finger pinch + simultaneous pan
+    if (pointersRef.current.size >= 2 && pinchRef.current) {
       const pts = Array.from(pointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
-      const ratio = dist / pinchStartRef.current.dist;
-      setZoom(clamp(pinchStartRef.current.zoom * ratio, MIN_ZOOM, MAX_ZOOM));
-      setPan({
-        x: pinchStartRef.current.pan.x + (mid.x - pinchStartRef.current.mid.x),
-        y: pinchStartRef.current.pan.y + (mid.y - pinchStartRef.current.mid.y),
-      });
+      const rect = e.currentTarget.getBoundingClientRect();
+      const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+      const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+      const ratio = dist / pinchRef.current.dist;
+
+      // First shift pan by live midpoint translation, then zoom around live midpoint
+      const translatedPan = {
+        x: pinchRef.current.pan.x + (midX - pinchRef.current.midX),
+        y: pinchRef.current.pan.y + (midY - pinchRef.current.midY),
+      };
+      const result = zoomAtViewportPoint(
+        stageSize.w,
+        stageSize.h,
+        baseCssW,
+        baseCssH,
+        pinchRef.current.zoom,
+        translatedPan,
+        pinchRef.current.zoom * ratio,
+        midX,
+        midY,
+        MIN_ZOOM,
+        MAX_ZOOM
+      );
+      setZoom(result.zoom);
+      setPan(result.pan);
       return;
     }
 
@@ -659,66 +842,92 @@ export function NakshaStudio({
       const idx = dragVertexRef.current;
       setActivePoints((prev) => prev.map((p, i) => (i === idx ? dp : p)));
       if (e.pointerType === 'touch') {
-        setTouchLoupe({ screenX: e.clientX, screenY: e.clientY, docPt: dp });
+        setTouchLoupe({ screenX: e.clientX, screenY: e.clientY - 76 });
+        window.requestAnimationFrame(() => drawLoupePreview(dp));
       }
       return;
     }
 
     if (panStartRef.current) {
-      setPan({
-        x: panStartRef.current.pan.x + (e.clientX - panStartRef.current.clientX),
-        y: panStartRef.current.pan.y + (e.clientY - panStartRef.current.clientY),
-      });
+      const dx = e.clientX - panStartRef.current.clientX;
+      const dy = e.clientY - panStartRef.current.clientY;
+      if (!isPanningRef.current && Math.hypot(dx, dy) > PAN_THRESHOLD_PX) {
+        isPanningRef.current = true;
+      }
+      if (isPanningRef.current) {
+        const clamped = clampPanToBounds(stageSize.w, stageSize.h, baseCssW, baseCssH, zoom, {
+          x: panStartRef.current.pan.x + dx,
+          y: panStartRef.current.pan.y + dy,
+        });
+        setPan(clamped);
+      }
     }
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     pointersRef.current.delete(e.pointerId);
-    if (pointersRef.current.size < 2) pinchStartRef.current = null;
+    const remainingPointers = pointersRef.current.size;
+
+    if (remainingPointers < 2) {
+      pinchRef.current = null;
+    }
 
     if (dragVertexRef.current !== null) {
       dragVertexRef.current = null;
       setTouchLoupe(null);
+      if (remainingPointers === 0) wasPinchingRef.current = false;
       return;
     }
 
     const start = pointerDownPosRef.current;
-    pointerDownPosRef.current = null;
+    const panned = isPanningRef.current;
+    const pinched = wasPinchingRef.current;
+
     panStartRef.current = null;
-    if (!start || !doc) return;
+    isPanningRef.current = false;
 
-    const moved = Math.hypot(e.clientX - start.x, e.clientY - start.y);
-    if (moved > 6 || tool === 'pan') return;
-
-    const dp = clientToDocPoint(e.clientX, e.clientY);
-    if (!dp) return;
-
-    if (e.pointerType === 'touch') {
-      setTouchLoupe({ screenX: e.clientX, screenY: e.clientY, docPt: dp });
-      window.setTimeout(() => setTouchLoupe(null), 650);
+    if (remainingPointers === 0) {
+      pointerDownPosRef.current = null;
+      wasPinchingRef.current = false;
     }
 
-    if (tool === 'calibrate') {
-      if (calPoints.length === 0) {
-        setCalPoints([dp]);
-      } else if (calPoints.length === 1) {
-        const next = [calPoints[0], dp];
-        setCalPoints(next);
-        setCalDialogOpen(true);
+    // Never place a point after a pinch, drag-pan, or while another finger is still down
+    if (!start || !doc || panned || pinched || remainingPointers > 0) return;
+
+    const moved = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+    if (moved > PAN_THRESHOLD_PX) return;
+
+    // Double-tap / double-click zoom in Pan mode
+    if (tool === 'pan') {
+      const now = Date.now();
+      const prevTap = lastTapRef.current;
+      if (prevTap && now - prevTap.time < DOUBLE_TAP_MS && Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) < 36) {
+        lastTapRef.current = null;
+        const rect = e.currentTarget.getBoundingClientRect();
+        const fx = e.clientX - rect.left;
+        const fy = e.clientY - rect.top;
+        if (zoom >= 6) {
+          resetView();
+        } else {
+          const next = zoomAtViewportPoint(stageSize.w, stageSize.h, baseCssW, baseCssH, zoom, pan, zoom * 2, fx, fy, MIN_ZOOM, MAX_ZOOM);
+          setZoom(next.zoom);
+          setPan(next.pan);
+        }
       } else {
-        setCalPoints([dp]);
+        lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
       }
       return;
     }
 
-    commitPoints([...activePoints, dp]);
+    // In Crosshair Aim mode, single taps on canvas don't drop stray points — use Drop Point button
+    if (aimMode) return;
+
+    const dp = clientToDocPoint(e.clientX, e.clientY);
+    if (dp) placeDocumentPoint(dp);
   };
 
   const handlePresetScaleChange = (presetId: NakshaScalePresetId) => {
-    setPageScales((prev) => ({
-      ...prev,
-      [currentPage]: createPresetPageScale(presetId),
-    }));
+    setPageScales((prev) => ({ ...prev, [currentPage]: createPresetPageScale(presetId) }));
   };
 
   const applyCalibration = () => {
@@ -786,10 +995,6 @@ export function NakshaStudio({
     notify(tr(lang, 'nsSavedOk'));
   };
 
-  /**
-   * Renders an auto-cropped high-res PNG snapshot of the measured Khesra +
-   * surrounding parcel numbers straight from the PDF page or image.
-   */
   const renderCroppedKhesraSnapshot = async (): Promise<string | undefined> => {
     if (!doc || activePoints.length < 3) return undefined;
     const dispPts = activePoints.map((p) => docToDisplay(p, docSize.w, docSize.h, sheetRotation));
@@ -828,20 +1033,9 @@ export function NakshaStudio({
         transform: [1, 0, 0, 1, -cropX * scale, -cropY * scale],
       }).promise;
     } else if (doc.kind === 'image' && baseCanvasRef.current) {
-      ctx.drawImage(
-        baseCanvasRef.current,
-        cropX,
-        cropY,
-        cropW,
-        cropH,
-        0,
-        0,
-        canvas.width,
-        canvas.height
-      );
+      ctx.drawImage(baseCanvasRef.current, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
     }
 
-    // Draw measured Khesra outline on top of the cropped snapshot
     ctx.save();
     ctx.beginPath();
     dispPts.forEach((pt, idx) => {
@@ -873,13 +1067,7 @@ export function NakshaStudio({
       const edgeSummary = metrics.edgesFt
         .map((d, i) => `S${i + 1}: ${formatNumber(d / edgeUnitFactorToFt, 1)} ${edgeUnitShortLabel}`)
         .join(', ');
-      onAddNakshaPlotToReport(
-        {
-          ...plot,
-          notes: `${plot.notes ?? ''} · ${edgeSummary}`,
-        },
-        snapshot
-      );
+      onAddNakshaPlotToReport({ ...plot, notes: `${plot.notes ?? ''} · ${edgeSummary}` }, snapshot);
       notify(tr(lang, 'nsAddedReport'));
     } catch {
       notify(tr(lang, 'nsLoadErr'));
@@ -928,7 +1116,17 @@ export function NakshaStudio({
     }
   };
 
+  const stopBubble = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   const strokeInv = 1 / Math.max(0.5, zoom);
+  const livePrimaryText =
+    tool === 'distance'
+      ? `${formatNumber(metrics.openPathFt / edgeUnitFactorToFt, 2)} ${edgeUnitShortLabel}`
+      : prefs.splitMode
+        ? localizeBreakdown(formatSplitBreakdown(metrics.sqFt, prefs), lang)
+        : `${formatNumber(metrics.sqFt, 2)} ${tr(lang, 'sqft')}`;
 
   return (
     <div>
@@ -938,30 +1136,14 @@ export function NakshaStudio({
           <p>{tr(lang, 'nsSubtitle')}</p>
         </div>
         <div className="row">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/pdf,image/*"
-            hidden
-            onChange={handleFileChange}
-          />
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={loadingDoc}
-            onClick={() => fileInputRef.current?.click()}
-          >
+          <input ref={fileInputRef} type="file" accept="application/pdf,image/*" hidden onChange={handleFileChange} />
+          <button type="button" className="btn btn-primary btn-sm" disabled={loadingDoc} onClick={() => fileInputRef.current?.click()}>
             <FileUp size={14} aria-hidden="true" />
             {loadingDoc ? tr(lang, 'loadingModule') : tr(lang, 'nsUploadBtn')}
           </button>
           {doc && (
             <>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={sendingOverlay}
-                onClick={handleSendToSatelliteOverlay}
-              >
+              <button type="button" className="btn btn-sm" disabled={sendingOverlay} onClick={handleSendToSatelliteOverlay}>
                 <Satellite size={14} aria-hidden="true" />
                 {sendingOverlay ? tr(lang, 'nsSendingOverlay') : tr(lang, 'nsSendOverlay')}
               </button>
@@ -980,12 +1162,7 @@ export function NakshaStudio({
           <p style={{ margin: '0 auto 16px', maxWidth: 520, color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
             {tr(lang, 'nsUploadHint')}
           </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={loadingDoc}
-            onClick={() => fileInputRef.current?.click()}
-          >
+          <button type="button" className="btn btn-primary" disabled={loadingDoc} onClick={() => fileInputRef.current?.click()}>
             <FileUp size={16} aria-hidden="true" />
             {loadingDoc ? tr(lang, 'loadingModule') : tr(lang, 'nsUploadBtn')}
           </button>
@@ -999,22 +1176,16 @@ export function NakshaStudio({
         </div>
       ) : (
         <div className="map-layout">
-          <div className="ns-stage-shell">
-            {/* Top Sheet & Scale Bar */}
+          <div className={`ns-stage-shell${isFullscreen ? ' is-fullscreen' : ''}`}>
+            {/* Top Sheet, Zoom & Fullscreen Bar */}
             <div className="ns-topbar">
               <div className="row" style={{ gap: 6 }}>
-                <span className="badge" style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span className="badge" style={{ maxWidth: 165, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {doc.name}
                 </span>
                 {doc.pageCount > 1 && (
                   <div className="row" style={{ gap: 4 }}>
-                    <button
-                      type="button"
-                      className="btn btn-icon btn-sm"
-                      disabled={currentPage === 0}
-                      aria-label={tr(lang, 'nsPrevSheet')}
-                      onClick={() => switchPage(currentPage - 1)}
-                    >
+                    <button type="button" className="btn btn-icon btn-sm" disabled={currentPage === 0} aria-label={tr(lang, 'nsPrevSheet')} onClick={() => switchPage(currentPage - 1)}>
                       <ChevronLeft size={14} />
                     </button>
                     <select
@@ -1030,22 +1201,27 @@ export function NakshaStudio({
                         </option>
                       ))}
                     </select>
-                    <button
-                      type="button"
-                      className="btn btn-icon btn-sm"
-                      disabled={currentPage >= doc.pageCount - 1}
-                      aria-label={tr(lang, 'nsNextSheet')}
-                      onClick={() => switchPage(currentPage + 1)}
-                    >
+                    <button type="button" className="btn btn-icon btn-sm" disabled={currentPage >= doc.pageCount - 1} aria-label={tr(lang, 'nsNextSheet')} onClick={() => switchPage(currentPage + 1)}>
                       <ChevronRight size={14} />
                     </button>
                   </div>
                 )}
               </div>
 
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row" style={{ gap: 5 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm${aimMode ? ' btn-primary' : ''}`}
+                  style={{ minBlockSize: 30, padding: '2px 8px', fontSize: '0.75rem' }}
+                  aria-pressed={aimMode}
+                  onClick={() => setAimMode((a) => !a)}
+                  title={aimMode ? tr(lang, 'nsAimMode') : tr(lang, 'nsDirectTap')}
+                >
+                  {aimMode ? <Crosshair size={13} aria-hidden="true" /> : <MousePointerClick size={13} aria-hidden="true" />}
+                  {aimMode ? tr(lang, 'nsAimMode') : tr(lang, 'nsDirectTap')}
+                </button>
                 <span className={`badge${hdActive ? '' : ' badge-warn'}`} style={{ fontSize: '0.7rem' }}>
-                  {Math.round(zoom * 100)}% · {doc.kind === 'pdf' ? (hdActive ? tr(lang, 'nsHiResActive') : tr(lang, 'nsBaseView')) : 'IMG'}
+                  {Math.round(zoom * 100)}%
                 </span>
                 <button
                   type="button"
@@ -1061,14 +1237,23 @@ export function NakshaStudio({
                 >
                   <RotateCw size={14} />
                 </button>
-                <button type="button" className="btn btn-icon btn-sm" aria-label={tr(lang, 'nsZoomOut')} onClick={() => zoomBy(1 / 1.3)}>
+                <button type="button" className="btn btn-icon btn-sm" aria-label={tr(lang, 'nsZoomOut')} onClick={() => zoomAtCenter(1 / 1.35)}>
                   <ZoomOut size={14} />
                 </button>
-                <button type="button" className="btn btn-icon btn-sm" aria-label={tr(lang, 'nsZoomIn')} onClick={() => zoomBy(1.3)}>
+                <button type="button" className="btn btn-icon btn-sm" aria-label={tr(lang, 'nsZoomIn')} onClick={() => zoomAtCenter(1.35)}>
                   <ZoomIn size={14} />
                 </button>
-                <button type="button" className="btn btn-sm" style={{ minBlockSize: 30, padding: '2px 8px' }} onClick={resetView}>
-                  <Maximize2 size={13} aria-hidden="true" /> {tr(lang, 'nsFitScreen')}
+                <button type="button" className="btn btn-sm" style={{ minBlockSize: 30, padding: '2px 7px' }} onClick={resetView} title={tr(lang, 'nsFitScreen')}>
+                  <Scan size={13} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon btn-sm"
+                  aria-label={isFullscreen ? tr(lang, 'nsExitFullscreen') : tr(lang, 'nsFullscreen')}
+                  title={isFullscreen ? tr(lang, 'nsExitFullscreen') : tr(lang, 'nsFullscreen')}
+                  onClick={() => setIsFullscreen((f) => !f)}
+                >
+                  {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
                 </button>
               </div>
             </div>
@@ -1077,13 +1262,24 @@ export function NakshaStudio({
             <div
               ref={stageRef}
               className="ns-stage"
-              style={{ cursor: tool === 'pan' ? 'grab' : 'crosshair' }}
-              onWheel={handleStageWheel}
+              style={{ cursor: tool === 'pan' ? 'grab' : aimMode ? 'grab' : 'crosshair' }}
               onPointerDown={handleStagePointerDown}
               onPointerMove={handleStagePointerMove}
               onPointerUp={handleStagePointerUp}
               onPointerCancel={handleStagePointerUp}
             >
+              {/* Floating compact area pill in fullscreen */}
+              {isFullscreen && (
+                <div className="ns-hud-pill" onPointerDown={stopBubble} onPointerUp={stopBubble}>
+                  <span>{livePrimaryText}</span>
+                  {tool !== 'distance' && activePoints.length >= 3 && (
+                    <span className="mono" style={{ opacity: 0.85 }}>
+                      · {formatNumber(metrics.dismil, 2)} {tr(lang, 'dismil')}
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div
                 className="ns-sheet-layer"
                 style={{
@@ -1095,23 +1291,16 @@ export function NakshaStudio({
                   transformOrigin: '0 0',
                 }}
               >
-                <canvas
-                  ref={baseCanvasRef}
-                  className="ns-base-canvas"
-                  style={{ width: baseCssW, height: baseCssH }}
-                />
-                <canvas
-                  ref={hiResCanvasRef}
-                  className="ns-hires-canvas"
-                  style={{ display: 'none' }}
-                />
+                <canvas ref={baseCanvasRef} className="ns-base-canvas" style={{ width: baseCssW, height: baseCssH }} />
+                <canvas ref={hiResCanvasRef} className="ns-hires-canvas" style={{ display: 'none' }} />
+
                 <svg
                   ref={svgRef}
                   className="ns-svg-overlay"
                   viewBox={`0 0 ${baseCssW} ${baseCssH}`}
                   style={{ width: baseCssW, height: baseCssH }}
                 >
-                  {/* Previously saved Khesras on this sheet */}
+                  {/* Saved Khesras on this sheet */}
                   {currentPageTraced.map((tp) => {
                     const pts = tp.docPoints.map(docToSvgPoint);
                     if (pts.length < 3) return null;
@@ -1163,15 +1352,7 @@ export function NakshaStudio({
                       {calPoints.map((cp, i) => {
                         const q = docToSvgPoint(cp);
                         return (
-                          <circle
-                            key={i}
-                            cx={q.x}
-                            cy={q.y}
-                            r={6.5 * strokeInv}
-                            fill="#d96b27"
-                            stroke="#fff"
-                            strokeWidth={2 * strokeInv}
-                          />
+                          <circle key={i} cx={q.x} cy={q.y} r={6.5 * strokeInv} fill="#d96b27" stroke="#fff" strokeWidth={2 * strokeInv} />
                         );
                       })}
                     </g>
@@ -1204,12 +1385,10 @@ export function NakshaStudio({
                     />
                   )}
 
-                  {/* Constant-size edge length labels & midpoint insert handles */}
+                  {/* Constant-size edge length labels & large invisible midpoint hit-targets */}
                   {activePoints.length >= 2 && (() => {
                     const segCount =
-                      tool === 'distance' || activePoints.length === 2
-                        ? activePoints.length - 1
-                        : activePoints.length;
+                      tool === 'distance' || activePoints.length === 2 ? activePoints.length - 1 : activePoints.length;
                     return Array.from({ length: segCount }).map((_, i) => {
                       const dA = activePoints[i];
                       const dB = activePoints[(i + 1) % activePoints.length];
@@ -1235,13 +1414,7 @@ export function NakshaStudio({
                             {formatNumber(distVal, 1)} {edgeUnitShortLabel}
                           </text>
                           {tool === 'plot' && activePoints.length >= 3 && (
-                            <circle
-                              cx={mx}
-                              cy={my}
-                              r={5 * strokeInv}
-                              fill="rgba(255,255,255,0.9)"
-                              stroke="#145c43"
-                              strokeWidth={1.6 * strokeInv}
+                            <g
                               style={{ cursor: 'pointer', pointerEvents: 'auto' }}
                               onPointerDown={(ev) => {
                                 ev.stopPropagation();
@@ -1249,32 +1422,73 @@ export function NakshaStudio({
                                 const next = [...activePoints];
                                 next.splice(i + 1, 0, midDoc);
                                 commitPoints(next);
+                                setSelectedVertexIdx(i + 1);
                               }}
-                            />
+                              onPointerUp={stopBubble}
+                            >
+                              <circle cx={mx} cy={my} r={16 * strokeInv} fill="transparent" />
+                              <circle
+                                cx={mx}
+                                cy={my}
+                                r={5 * strokeInv}
+                                fill="rgba(255,255,255,0.92)"
+                                stroke="#145c43"
+                                strokeWidth={1.6 * strokeInv}
+                              />
+                            </g>
                           )}
                         </g>
                       );
                     });
                   })()}
 
-                  {/* Draggable vertex corner handles */}
+                  {/* Draggable vertex handles with large invisible r=22 touch hit-targets */}
                   {activePoints.map((pt, idx) => {
                     const q = docToSvgPoint(pt);
+                    const isSelected = safeSelectedIdx === idx;
                     return (
-                      <g key={`pt-${idx}`}>
+                      <g
+                        key={`pt-${idx}`}
+                        style={{ cursor: 'grab', pointerEvents: 'auto' }}
+                        onPointerDown={(ev) => {
+                          ev.stopPropagation();
+                          if (ev.button === 2) return; // handled by context menu delete
+                          // Push pre-drag state to undo stack so Undo reverts vertex drags
+                          setUndoStack((s) => [...s.slice(-30), activePoints]);
+                          setRedoStack([]);
+                          setSelectedVertexIdx(idx);
+                          stageRef.current?.setPointerCapture(ev.pointerId);
+                          dragVertexRef.current = idx;
+                          if (ev.pointerType === 'touch') {
+                            setTouchLoupe({ screenX: ev.clientX, screenY: ev.clientY - 76 });
+                            window.requestAnimationFrame(() => drawLoupePreview(pt));
+                          }
+                        }}
+                        onPointerUp={stopBubble}
+                        onContextMenu={(ev) => {
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                          deleteVertexAt(idx);
+                        }}
+                      >
+                        <circle cx={q.x} cy={q.y} r={22 * strokeInv} fill="transparent" />
+                        {isSelected && (
+                          <circle
+                            cx={q.x}
+                            cy={q.y}
+                            r={13 * strokeInv}
+                            fill="none"
+                            stroke="#d96b27"
+                            strokeWidth={2.5 * strokeInv}
+                          />
+                        )}
                         <circle
                           cx={q.x}
                           cy={q.y}
                           r={8.5 * strokeInv}
-                          fill="#145c43"
+                          fill={isSelected ? '#d96b27' : '#145c43'}
                           stroke="#ffffff"
                           strokeWidth={2 * strokeInv}
-                          style={{ cursor: 'grab', pointerEvents: 'auto' }}
-                          onPointerDown={(ev) => {
-                            ev.stopPropagation();
-                            stageRef.current?.setPointerCapture(ev.pointerId);
-                            dragVertexRef.current = idx;
-                          }}
                         />
                         <text
                           x={q.x}
@@ -1293,28 +1507,65 @@ export function NakshaStudio({
                 </svg>
               </div>
 
-              {/* Touch precision offset crosshair indicator */}
-              {touchLoupe && (
-                <div
-                  className="ns-touch-loupe"
-                  style={{
-                    left: touchLoupe.screenX,
-                    top: touchLoupe.screenY - 68,
-                  }}
-                >
-                  <Crosshair size={20} color="#d96b27" aria-hidden="true" />
+              {/* Fixed Center Crosshair Reticle (Aim Mode) */}
+              {aimMode && tool !== 'pan' && (
+                <div className="ns-center-reticle" aria-hidden="true">
+                  <span className="ns-center-reticle-dot" />
                 </div>
               )}
 
+              {/* Calibration status pill */}
               {tool === 'calibrate' && (
-                <div className="naksha-mode-pill" role="status" style={{ top: 10 }}>
+                <div
+                  className="naksha-mode-pill"
+                  role="status"
+                  style={{ top: isFullscreen ? 46 : 10 }}
+                  onPointerDown={stopBubble}
+                  onPointerUp={stopBubble}
+                >
                   <Ruler size={13} aria-hidden="true" />
                   <span>{calPoints.length === 0 ? tr(lang, 'nsCalHint1') : tr(lang, 'nsCalHint2')}</span>
                 </div>
               )}
 
-              {/* Bottom Floating Toolbar */}
-              <div className="map-bottom-toolbar" role="toolbar" aria-label={tr(lang, 'nsTitle')}>
+              {/* Real live circular 2.5x magnified canvas loupe on touch drag */}
+              {touchLoupe && (
+                <div className="ns-touch-loupe" style={{ left: touchLoupe.screenX, top: touchLoupe.screenY }}>
+                  <canvas ref={loupeCanvasRef} width={LOUPE_SIZE} height={LOUPE_SIZE} />
+                  <div className="ns-touch-loupe-cross" />
+                </div>
+              )}
+
+              {/* Thumb-friendly Drop Point / Delete Selected bar above bottom toolbar */}
+              {((aimMode && tool !== 'pan') || safeSelectedIdx !== null) && (
+                <div className="ns-drop-bar" onPointerDown={stopBubble} onPointerUp={stopBubble}>
+                  {aimMode && tool !== 'pan' && (
+                    <button type="button" className="ns-drop-btn" onClick={handleDropCenterPoint}>
+                      <Plus size={18} aria-hidden="true" /> {tr(lang, 'nsDropPoint')}
+                    </button>
+                  )}
+                  {safeSelectedIdx !== null && (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      style={{ borderRadius: 999, minBlockSize: 38, boxShadow: 'var(--shadow-md)' }}
+                      onClick={() => deleteVertexAt(safeSelectedIdx)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" /> {tr(lang, 'nsDeleteSelected')} (#{safeSelectedIdx + 1})
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Bottom Floating Toolbar (event bubbling stopped) */}
+              <div
+                className="map-bottom-toolbar"
+                role="toolbar"
+                aria-label={tr(lang, 'nsTitle')}
+                onPointerDown={stopBubble}
+                onPointerUp={stopBubble}
+                onClick={stopBubble}
+              >
                 <button
                   type="button"
                   className="map-tool-btn"
@@ -1324,6 +1575,7 @@ export function NakshaStudio({
                     setUndoStack((s) => s.slice(0, -1));
                     setRedoStack((r) => [...r, activePoints]);
                     setActivePoints(prev);
+                    setSelectedVertexIdx(null);
                   }}
                   aria-label={tr(lang, 'undo')}
                 >
@@ -1338,6 +1590,7 @@ export function NakshaStudio({
                     setRedoStack((r) => r.slice(0, -1));
                     setUndoStack((s) => [...s, activePoints]);
                     setActivePoints(next);
+                    setSelectedVertexIdx(null);
                   }}
                   aria-label={tr(lang, 'redo')}
                 >
@@ -1381,6 +1634,7 @@ export function NakshaStudio({
                   onClick={() => {
                     commitPoints([]);
                     setCalPoints([]);
+                    setSelectedVertexIdx(null);
                   }}
                   aria-label={tr(lang, 'mapToolClear')}
                 >
@@ -1420,7 +1674,7 @@ export function NakshaStudio({
                 ))}
               </select>
               <div className="mono" style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
-                1 {doc.kind === 'pdf' ? 'pt' : 'px'} = {formatNumber(activeScale.feetPerDocUnit, 4)} {lengthUnitShort('ft', lang, 'ft')}
+                1 {doc.kind === 'pdf' ? 'pt' : 'px'} = {formatNumber(activeScale.feetPerDocUnit, 4)} {lengthUnitShort('ft', lang, 'ft')} · {tr(lang, 'nsDoubleTapHint')}
               </div>
               {activeScale.mode === 'calibrated' && (
                 <button
@@ -1440,11 +1694,7 @@ export function NakshaStudio({
                 {tool === 'distance' ? tr(lang, 'mapOpenPath') : tr(lang, 'mapPolygonArea')} · {activePoints.length} pts · {stdBadge}
               </span>
               <div style={{ fontSize: '1.18rem', fontWeight: 800, color: 'var(--brand-primary)', marginTop: 8 }}>
-                {tool === 'distance'
-                  ? `${formatNumber(metrics.openPathFt / edgeUnitFactorToFt, 2)} ${edgeUnitShortLabel}`
-                  : prefs.splitMode
-                    ? localizeBreakdown(formatSplitBreakdown(metrics.sqFt, prefs), lang)
-                    : `${formatNumber(metrics.sqFt, 2)} ${tr(lang, 'sqft')}`}
+                {livePrimaryText}
               </div>
               <div className="mono" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
                 {tool === 'distance'
@@ -1478,95 +1728,50 @@ export function NakshaStudio({
               ))}
             </div>
 
-            {/* Plot Name / Khesra */}
             <div className="grid-2" style={{ gap: 8 }}>
               <div className="field">
                 <label htmlFor="ns-khesra">{tr(lang, 'plotNo')}</label>
-                <input
-                  id="ns-khesra"
-                  className="input"
-                  placeholder={tr(lang, 'nsKhesraPh')}
-                  value={khesraNo}
-                  onChange={(e) => setKhesraNo(e.target.value)}
-                />
+                <input id="ns-khesra" className="input" placeholder={tr(lang, 'nsKhesraPh')} value={khesraNo} onChange={(e) => setKhesraNo(e.target.value)} />
               </div>
               <div className="field">
                 <label htmlFor="ns-plotname">{tr(lang, 'mapPlotName')}</label>
-                <input
-                  id="ns-plotname"
-                  className="input"
-                  placeholder={tr(lang, 'nsPlotNamePh')}
-                  value={plotName}
-                  onChange={(e) => setPlotName(e.target.value)}
-                />
+                <input id="ns-plotname" className="input" placeholder={tr(lang, 'nsPlotNamePh')} value={plotName} onChange={(e) => setPlotName(e.target.value)} />
               </div>
             </div>
 
-            {/* Handoff Actions */}
             <div className="stack" style={{ gap: 7 }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={activePoints.length < 3 || metrics.selfIntersecting}
-                onClick={handleSavePlot}
-              >
+              <button type="button" className="btn btn-primary" disabled={activePoints.length < 3 || metrics.selfIntersecting} onClick={handleSavePlot}>
                 <Save size={15} aria-hidden="true" /> {tr(lang, 'saveToCart')}
               </button>
-              <button
-                type="button"
-                className="btn btn-terra"
-                disabled={activePoints.length < 3 || metrics.selfIntersecting}
-                onClick={() => onOpenInBatwara(buildSavedPlot())}
-              >
+              <button type="button" className="btn btn-terra" disabled={activePoints.length < 3 || metrics.selfIntersecting} onClick={() => onOpenInBatwara(buildSavedPlot())}>
                 <GitBranch size={15} aria-hidden="true" /> {tr(lang, 'openInBatwara')}
               </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={activePoints.length < 3 || metrics.selfIntersecting || exportingSnap}
-                onClick={handleSendToReport}
-              >
+              <button type="button" className="btn" disabled={activePoints.length < 3 || metrics.selfIntersecting || exportingSnap} onClick={handleSendToReport}>
                 <FileText size={15} aria-hidden="true" />
                 {exportingSnap ? tr(lang, 'exporting') : tr(lang, 'addToReport')}
               </button>
             </div>
 
-            {/* Traced Khesras List for Active Sheet */}
             <div className="stack" style={{ gap: 6, marginTop: 4 }}>
               <div className="field-label">
                 {tr(lang, 'nsTracedPlots')} ({currentPageTraced.length})
               </div>
               {currentPageTraced.length === 0 ? (
-                <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                  {tr(lang, 'nsNoTraced')}
-                </div>
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{tr(lang, 'nsNoTraced')}</div>
               ) : (
                 currentPageTraced.map((tp) => (
                   <div
                     key={tp.id}
                     className="row-between"
-                    style={{
-                      padding: '6px 8px',
-                      borderRadius: 8,
-                      background: 'var(--bg-subtle)',
-                      border: `1px solid ${tp.color}`,
-                      fontSize: '0.78rem',
-                    }}
+                    style={{ padding: '6px 8px', borderRadius: 8, background: 'var(--bg-subtle)', border: `1px solid ${tp.color}`, fontSize: '0.78rem' }}
                   >
                     <div style={{ minWidth: 0 }}>
-                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {tp.name}
-                      </strong>
+                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tp.name}</strong>
                       <span className="mono" style={{ color: 'var(--brand-primary)', fontSize: '0.72rem' }}>
                         {localizeBreakdown(formatSplitBreakdown(tp.areaSqFt, prefs), lang)}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-icon btn-sm"
-                      aria-label={tr(lang, 'remove')}
-                      onClick={() => setTracedPlots((prev) => prev.filter((x) => x.id !== tp.id))}
-                    >
+                    <button type="button" className="btn btn-icon btn-sm" aria-label={tr(lang, 'remove')} onClick={() => setTracedPlots((prev) => prev.filter((x) => x.id !== tp.id))}>
                       <Trash2 size={12} />
                     </button>
                   </div>
@@ -1607,24 +1812,11 @@ export function NakshaStudio({
           <div className="grid-2">
             <div className="field">
               <label htmlFor="ns-cal-len">{tr(lang, 'nsCalRealLen')}</label>
-              <input
-                id="ns-cal-len"
-                className="input mono"
-                type="number"
-                step="any"
-                min="0.01"
-                value={calLenInput}
-                onChange={(e) => setCalLenInput(e.target.value)}
-              />
+              <input id="ns-cal-len" className="input mono" type="number" step="any" min="0.01" value={calLenInput} onChange={(e) => setCalLenInput(e.target.value)} />
             </div>
             <div className="field">
               <label htmlFor="ns-cal-unit">{tr(lang, 'nsCalUnit')}</label>
-              <select
-                id="ns-cal-unit"
-                className="select"
-                value={calUnitId}
-                onChange={(e) => setCalUnitId(e.target.value)}
-              >
+              <select id="ns-cal-unit" className="select" value={calUnitId} onChange={(e) => setCalUnitId(e.target.value)}>
                 {lengthUnits.map((u) => (
                   <option key={u.id} value={u.id}>
                     {lengthUnitLabel(u.id, lang, u.label)}

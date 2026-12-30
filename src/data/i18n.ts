@@ -424,6 +424,14 @@ export const TRANSLATIONS: Record<Lang, Record<string, string>> = {
     nsBaseView: 'Fit Preview',
     nsOpenSatelliteSecondary: 'Open Satellite Map',
     nsSatelliteSub: 'Esri imagery + GPS & overlay',
+    nsAimMode: 'Crosshair Aim',
+    nsDirectTap: 'Direct Tap',
+    nsDropPoint: 'Drop Point',
+    nsFullscreen: 'Fullscreen',
+    nsExitFullscreen: 'Exit Fullscreen',
+    nsDeleteSelected: 'Delete Selected',
+    nsVertexRemoved: 'Removed selected corner point.',
+    nsDoubleTapHint: 'Drag to pan · Pinch or scroll to zoom',
   },
   hi: {
     // App shell & navigation
@@ -848,6 +856,14 @@ export const TRANSLATIONS: Record<Lang, Record<string, string>> = {
     nsBaseView: 'फ़िट प्रीव्यू',
     nsOpenSatelliteSecondary: 'सैटेलाइट मैप खोलें',
     nsSatelliteSub: 'Esri इमेजरी + GPS व ओवरले',
+    nsAimMode: 'क्रॉसहेयर एम',
+    nsDirectTap: 'सीधा टैप',
+    nsDropPoint: 'बिंदु जोड़ें',
+    nsFullscreen: 'फुलस्क्रीन',
+    nsExitFullscreen: 'फुलस्क्रीन बंद',
+    nsDeleteSelected: 'चयनित हटाएँ',
+    nsVertexRemoved: 'चयनित कोना बिंदु हटा दिया गया।',
+    nsDoubleTapHint: 'पैन के लिए खींचें · ज़ूम के लिए पिंच/स्क्रॉल करें',
   },
 };
 

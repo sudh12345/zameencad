@@ -37,12 +37,14 @@ import {
   BIHAR_NAKSHA_SCALE_PRESETS,
   calcNakshaDocMetrics,
   calibrateScaleFromTwoPoints,
+  clampPanToBounds,
   computeViewportRenderScale,
   createPresetPageScale,
   displayToDoc,
   docToDisplay,
   getNakshaScalePreset,
   getPageScaleForIndex,
+  zoomAtViewportPoint,
 } from '../utils/nakshaScale';
 import { parseBackupPayload, sanitizePreferences } from '../utils/storage';
 
@@ -429,6 +431,53 @@ describe('Bihar Naksha PDF Scale Engine', () => {
     const capped = computeViewportRenderScale(0.3, 12, 1400, 900, 3, 2048);
     expect(capped.pixelW).toBeLessThanOrEqual(2048);
     expect(capped.pixelH).toBeLessThanOrEqual(2048);
+  });
+
+  it('keeps the focal document coordinate stationary under zoomAtViewportPoint across zooms and pan offsets', () => {
+    const stageW = 900;
+    const stageH = 600;
+    const baseCssW = 480;
+    const baseCssH = 580;
+
+    const cases = [
+      { curZoom: 1, pan: { x: 0, y: 0 }, nextZoom: 2.5, fx: 540, fy: 320 },
+      { curZoom: 2.2, pan: { x: -120, y: -90 }, nextZoom: 5.5, fx: 380, fy: 260 },
+      { curZoom: 4, pan: { x: -300, y: -250 }, nextZoom: 1.8, fx: 450, fy: 300 },
+      { curZoom: 3, pan: { x: 40, y: -110 }, nextZoom: 9.0, fx: 620, fy: 410 },
+    ];
+
+    for (const c of cases) {
+      const baseOriginX = (stageW - baseCssW) / 2;
+      const baseOriginY = (stageH - baseCssH) / 2;
+      const docXBefore = (c.fx - (baseOriginX + c.pan.x)) / c.curZoom;
+      const docYBefore = (c.fy - (baseOriginY + c.pan.y)) / c.curZoom;
+
+      const res = zoomAtViewportPoint(stageW, stageH, baseCssW, baseCssH, c.curZoom, c.pan, c.nextZoom, c.fx, c.fy);
+      const docXAfter = (c.fx - (baseOriginX + res.pan.x)) / res.zoom;
+      const docYAfter = (c.fy - (baseOriginY + res.pan.y)) / res.zoom;
+
+      expect(docXAfter).toBeCloseTo(docXBefore, 5);
+      expect(docYAfter).toBeCloseTo(docYBefore, 5);
+    }
+  });
+
+  it('soft-clamps extreme pan offsets so at least 25% of the stage overlaps the sheet', () => {
+    const stageW = 800;
+    const stageH = 600;
+    const baseCssW = 500;
+    const baseCssH = 560;
+    const zoom = 2;
+    const clampedRight = clampPanToBounds(stageW, stageH, baseCssW, baseCssH, zoom, { x: 99999, y: 99999 });
+    const originX = (stageW - baseCssW) / 2 + clampedRight.x;
+    const originY = (stageH - baseCssH) / 2 + clampedRight.y;
+    expect(originX).toBeLessThanOrEqual(stageW * 0.75 + 1e-6);
+    expect(originY).toBeLessThanOrEqual(stageH * 0.75 + 1e-6);
+
+    const clampedLeft = clampPanToBounds(stageW, stageH, baseCssW, baseCssH, zoom, { x: -99999, y: -99999 });
+    const rightEdge = (stageW - baseCssW) / 2 + clampedLeft.x + baseCssW * zoom;
+    const bottomEdge = (stageH - baseCssH) / 2 + clampedLeft.y + baseCssH * zoom;
+    expect(rightEdge).toBeGreaterThanOrEqual(stageW * 0.25 - 1e-6);
+    expect(bottomEdge).toBeGreaterThanOrEqual(stageH * 0.25 - 1e-6);
   });
 });
 
