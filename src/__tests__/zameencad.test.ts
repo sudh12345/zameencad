@@ -13,6 +13,15 @@ import {
 } from '../data/units';
 import { localizeBreakdown, TRANSLATIONS } from '../data/i18n';
 import { evaluateSafeExpression } from '../utils/calcParser';
+import { validateBatwaraPartition } from '../utils/batwaraValidation';
+import { exportPolygonsToDxf, parseDxfPolygons } from '../utils/dxf';
+import { exportLocalPolygonToGeoJson, exportPlotsToGeoJson, parseGeoJsonPolygons } from '../utils/geojson';
+import {
+  createLandProject,
+  duplicateLandProject,
+  filterAndSortProjects,
+  isValidLandProject,
+} from '../utils/projects';
 import {
   calcFourSidedPlot,
   calcHeronTriangle,
@@ -46,7 +55,7 @@ import {
   getPageScaleForIndex,
   zoomAtViewportPoint,
 } from '../utils/nakshaScale';
-import { parseBackupPayload, sanitizePreferences } from '../utils/storage';
+import { buildBackupPayload, parseBackupPayload, sanitizePreferences } from '../utils/storage';
 
 describe('Bihar Unit Engine', () => {
   it('computes 5.5 Hath Patna standard exactly', () => {
@@ -480,5 +489,166 @@ describe('Bihar Naksha PDF Scale Engine', () => {
     expect(bottomEdge).toBeGreaterThanOrEqual(stageH * 0.25 - 1e-6);
   });
 });
+
+describe('DXF R12 import/export interoperability', () => {
+  it('round-trips a closed plot polygon while conserving exact area', () => {
+    const plot = [
+      { x: 0, y: 0 },
+      { x: 82.5, y: 0 },
+      { x: 82.5, y: 33 },
+      { x: 0, y: 33 },
+    ];
+    const dxf = exportPolygonsToDxf(
+      [{ name: 'Khesra_3118', layer: 'BOUNDARY', points: plot, closed: true, areaLabel: '2722.5 sqft', colorIndex: 3 }],
+      'ft'
+    );
+    expect(dxf).toContain('AC1009');
+    expect(dxf).toContain('POLYLINE');
+    expect(dxf).toContain('SEQEND');
+
+    const parsed = parseDxfPolygons(dxf, true);
+    expect(parsed.length).toBe(1);
+    expect(parsed[0].closed).toBe(true);
+    expect(parsed[0].points.length).toBe(4);
+    expect(polygonArea2D(parsed[0].points)).toBeCloseTo(2722.5, 2);
+  });
+});
+
+describe('GeoJSON RFC 7946 import/export interoperability', () => {
+  it('exports and re-imports lat/lng polygon features safely', () => {
+    const fc = exportPlotsToGeoJson([
+      {
+        id: 'p1',
+        name: 'Test Plot',
+        source: 'satellite',
+        createdAt: new Date().toISOString(),
+        areaSqFt: 1361.25,
+        perimeterFt: 150,
+        latLngs: [
+          { lat: 25.594, lng: 85.137 },
+          { lat: 25.594, lng: 85.138 },
+          { lat: 25.595, lng: 85.138 },
+          { lat: 25.595, lng: 85.137 },
+        ],
+      },
+    ]);
+    expect(fc.type).toBe('FeatureCollection');
+    expect(fc.features.length).toBe(1);
+
+    const parsed = parseGeoJsonPolygons(JSON.stringify(fc));
+    expect(parsed.length).toBe(1);
+    expect(parsed[0].coordinates.length).toBeGreaterThanOrEqual(4);
+    expect(parsed[0].name).toBe('Test Plot');
+  });
+
+  it('exports local CAD polygon GeoJSON and ignores malformed input', () => {
+    const localFc = exportLocalPolygonToGeoJson(
+      [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 50 },
+      ],
+      { name: 'CAD Triangle' }
+    );
+    expect(localFc.features[0].geometry.type).toBe('Polygon');
+    expect(parseGeoJsonPolygons('{not-valid-json')).toEqual([]);
+  });
+});
+
+describe('Batwara partition reconciliation validator', () => {
+  it('reconciles equal and road-deducted splits within ±0.05 sq.ft tolerance', () => {
+    const rect = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 60 },
+      { x: 0, y: 60 },
+    ];
+    const part = splitPolygonByShares(rect, [1, 1, 1], 0, 10);
+    const report = validateBatwaraPartition(rect, part, 'equal', 100);
+    expect(report.valid).toBe(true);
+    expect(report.reconciled).toBe(true);
+    expect(Math.abs(report.unassignedDiffSqFt)).toBeLessThanOrEqual(0.05);
+    expect(report.roadAreaSqFt).toBeGreaterThan(0);
+  });
+
+  it('flags invalid percentage sums and self-intersecting polygons', () => {
+    const rect = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 60 },
+      { x: 0, y: 60 },
+    ];
+    const part = splitPolygonByShares(rect, [40, 40], 0, 0);
+    const badPct = validateBatwaraPartition(rect, part, 'percent', 80);
+    expect(badPct.invalidPercentages).toBe(true);
+    expect(badPct.warningMessages.length).toBeGreaterThan(0);
+
+    const bowtie = [
+      { x: 0, y: 0 },
+      { x: 100, y: 100 },
+      { x: 100, y: 0 },
+      { x: 0, y: 100 },
+    ];
+    const badGeom = validateBatwaraPartition(bowtie, null, 'equal', 100);
+    expect(badGeom.valid).toBe(false);
+    expect(badGeom.hasSelfIntersection).toBe(true);
+  });
+});
+
+describe('Projects management helpers', () => {
+  it('creates, duplicates, validates, filters, and sorts land projects offline', () => {
+    const p1 = createLandProject({
+      name: 'Alpha Plot',
+      district: 'Patna',
+      mouza: 'Danapur',
+      khesraNo: '3118',
+      standardId: 'laggi_5.5',
+    });
+    const p2 = duplicateLandProject(p1);
+    p2.archived = true;
+    p2.name = 'Zeta Archived';
+
+    expect(isValidLandProject(p1)).toBe(true);
+    expect(isValidLandProject({ id: '', name: '' })).toBe(false);
+    expect(p2.id).not.toBe(p1.id);
+
+    expect(filterAndSortProjects([p1, p2], '', 'active', 'name').map((x) => x.id)).toEqual([p1.id]);
+    expect(filterAndSortProjects([p1, p2], 'danapur', 'archived', 'name').map((x) => x.id)).toEqual([p2.id]);
+    expect(filterAndSortProjects([p1, p2], '', 'all', 'name').map((x) => x.name)).toEqual(['Alpha Plot', 'Zeta Archived']);
+  });
+});
+
+describe('Portable Backup v3 and v2 compatibility', () => {
+  it('round-trips v3 backup with projects and migrates v2 backups without projects', () => {
+    const p = createLandProject({ name: 'Backup Project', district: 'Darbhanga', standardId: 'kattha_1760' });
+    const v3 = buildBackupPayload({
+      preferences: DEFAULT_PREFERENCES,
+      projects: [p],
+      plots: [],
+      batwaraProjects: [],
+      reports: [],
+      history: [],
+    });
+    expect(v3.version).toBe(3);
+    const parsedV3 = parseBackupPayload(JSON.stringify(v3));
+    expect(parsedV3?.projects?.length).toBe(1);
+    expect(parsedV3?.projects?.[0].name).toBe('Backup Project');
+
+    const v2Raw = JSON.stringify({
+      format: 'zameencad_portable_project',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      preferences: DEFAULT_PREFERENCES,
+      plots: [],
+      batwaraProjects: [],
+      reports: [],
+      history: [],
+    });
+    const parsedV2 = parseBackupPayload(v2Raw);
+    expect(parsedV2).not.toBeNull();
+    expect(parsedV2?.plots).toEqual([]);
+  });
+});
+
 
 

@@ -1,13 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Download,
   FileText,
+  Maximize2,
   Plus,
+  Redo2,
+  RotateCcw,
   RotateCw,
   Save,
   Share2,
+  Square,
   Trash2,
+  Undo2,
+  Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { lengthUnitShort, localizeBreakdown, tr } from '../data/i18n';
 import type { Lang } from '../data/i18n';
@@ -20,6 +29,9 @@ import type {
   SavedMapPlot,
   UnitPreferences,
 } from '../types';
+import { validateBatwaraPartition } from '../utils/batwaraValidation';
+import { exportPolygonsToDxf, parseDxfPolygons } from '../utils/dxf';
+import { exportLocalPolygonToGeoJson } from '../utils/geojson';
 import {
   isPolygonConvex,
   isPolygonSelfIntersecting,
@@ -101,14 +113,21 @@ export function BatwaraCAD({
   notify,
 }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const dxfInputRef = useRef<HTMLInputElement>(null);
   const dragSnapRef = useRef<DragSnapshot | null>(null);
+  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   const [projectName, setProjectName] = useState('Family Plot Batwara');
   const [polygon, setPolygon] = useState<Point2D[]>(PRESET_PLOTS[1].pts);
+  const [undoStack, setUndoStack] = useState<Point2D[][]>([]);
+  const [redoStack, setRedoStack] = useState<Point2D[][]>([]);
   const [angleDeg, setAngleDeg] = useState<number>(0);
   const [mode, setMode] = useState<'equal' | 'ratio' | 'percent'>('equal');
   const [roadWidthFt, setRoadWidthFt] = useState<number>(0);
   const [snapFt, setSnapFt] = useState<number>(1);
+  const [snapVertex, setSnapVertex] = useState<boolean>(true);
+  const [cadZoom, setCadZoom] = useState<number>(1);
+  const [cadPan, setCadPan] = useState<Point2D>({ x: 0, y: 0 });
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [activeSnapshot, setActiveSnapshot] = useState<DragSnapshot | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -117,6 +136,33 @@ export function BatwaraCAD({
     { id: makeId('sh'), label: 'Share B', value: 1, color: SHARE_COLORS[1] },
     { id: makeId('sh'), label: 'Share C', value: 1, color: SHARE_COLORS[2] },
   ]);
+
+  const commitPolygon = (next: Point2D[]) => {
+    setUndoStack((u) => [...u.slice(-24), polygon.map((p) => ({ ...p }))]);
+    setRedoStack([]);
+    setPolygon(next);
+  };
+
+  const handleUndoPoly = () => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setRedoStack((r) => [...r, polygon.map((p) => ({ ...p }))]);
+    setUndoStack((u) => u.slice(0, -1));
+    setPolygon(prev);
+  };
+
+  const handleRedoPoly = () => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setUndoStack((u) => [...u, polygon.map((p) => ({ ...p }))]);
+    setRedoStack((r) => r.slice(0, -1));
+    setPolygon(next);
+  };
+
+  const resetCadView = () => {
+    setCadZoom(1);
+    setCadPan({ x: 0, y: 0 });
+  };
 
   useEffect(() => {
     if (incomingProject && incomingProject.polygon.length >= 3) {
@@ -128,11 +174,17 @@ export function BatwaraCAD({
       if (incomingProject.shares.length >= 2) {
         setShares(incomingProject.shares.map((s) => ({ ...s })));
       }
+      setUndoStack([]);
+      setRedoStack([]);
+      resetCadView();
       onClearIncoming();
       notify(`"${incomingProject.name}"`);
     } else if (incomingPlot && incomingPlot.localPoints && incomingPlot.localPoints.length >= 3) {
       setPolygon(incomingPlot.localPoints.map((p) => ({ ...p })));
       setProjectName(`${incomingPlot.name} — Batwara`);
+      setUndoStack([]);
+      setRedoStack([]);
+      resetCadView();
       onClearIncoming();
       notify(`"${incomingPlot.name}"`);
     }
@@ -156,6 +208,11 @@ export function BatwaraCAD({
   const partition = useMemo(
     () => (selfIntersecting ? null : splitPolygonByShares(polygon, effectiveWeights, angleDeg, roadWidthFt)),
     [polygon, effectiveWeights, angleDeg, roadWidthFt, selfIntersecting]
+  );
+
+  const validation = useMemo(
+    () => validateBatwaraPartition(polygon, partition, mode, percentSum),
+    [polygon, partition, mode, percentSum]
   );
 
   const SVG_W = 680;
@@ -186,27 +243,56 @@ export function BatwaraCAD({
     const svg = svgRef.current;
     if (!svg) return null;
     const rect = svg.getBoundingClientRect();
-    const sx = ((clientX - rect.left) / rect.width) * SVG_W;
-    const sy = ((clientY - rect.top) / rect.height) * SVG_H;
+    const rawSx = ((clientX - rect.left) / rect.width) * SVG_W;
+    const rawSy = ((clientY - rect.top) / rect.height) * SVG_H;
+    const sx = (rawSx - SVG_W / 2 - cadPan.x) / cadZoom + SVG_W / 2;
+    const sy = (rawSy - SVG_H / 2 - cadPan.y) / cadZoom + SVG_H / 2;
     let wx = snap.minX + (sx - snap.offX) / snap.scale;
     let wy = snap.minY + (sy - snap.offY) / snap.scale;
+
+    if (snapVertex && draggingIdx !== null) {
+      const thresh = 8 / Math.max(0.1, snap.scale * cadZoom);
+      for (let i = 0; i < polygon.length; i++) {
+        if (i === draggingIdx) continue;
+        if (Math.abs(wx - polygon[i].x) < thresh) wx = polygon[i].x;
+        if (Math.abs(wy - polygon[i].y) < thresh) wy = polygon[i].y;
+      }
+    }
+
     if (snapFt > 0) {
-      wx = Math.round(wx / snapFt) * snapFt;
-      wy = Math.round(wy / snapFt) * snapFt;
+      const alignedX = snapVertex && polygon.some((p, i) => i !== draggingIdx && Math.abs(p.x - wx) < 1e-6);
+      const alignedY = snapVertex && polygon.some((p, i) => i !== draggingIdx && Math.abs(p.y - wy) < 1e-6);
+      if (!alignedX) wx = Math.round(wx / snapFt) * snapFt;
+      if (!alignedY) wy = Math.round(wy / snapFt) * snapFt;
     }
     return { x: wx, y: wy };
   };
 
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (draggingIdx !== null || e.target !== e.currentTarget) return;
+    panDragRef.current = { startX: e.clientX, startY: e.clientY, origX: cadPan.x, origY: cadPan.y };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (draggingIdx === null || !dragSnapRef.current) return;
-    const wp = svgPointToWorld(e.clientX, e.clientY, dragSnapRef.current);
-    if (!wp) return;
-    setPolygon((prev) => prev.map((p, i) => (i === draggingIdx ? wp : p)));
+    if (draggingIdx !== null && dragSnapRef.current) {
+      const wp = svgPointToWorld(e.clientX, e.clientY, dragSnapRef.current);
+      if (!wp) return;
+      setPolygon((prev) => prev.map((p, i) => (i === draggingIdx ? wp : p)));
+      return;
+    }
+    if (panDragRef.current && svgRef.current) {
+      const rect = svgRef.current.getBoundingClientRect();
+      const dx = ((e.clientX - panDragRef.current.startX) / rect.width) * SVG_W;
+      const dy = ((e.clientY - panDragRef.current.startY) / rect.height) * SVG_H;
+      setCadPan({ x: panDragRef.current.origX + dx, y: panDragRef.current.origY + dy });
+    }
   };
 
   const endDrag = () => {
     setDraggingIdx(null);
     dragSnapRef.current = null;
+    panDragRef.current = null;
     setActiveSnapshot(null);
   };
 
@@ -360,6 +446,83 @@ ${shareEls}
     }
   };
 
+  const exportDxf = () => {
+    const entities = [
+      {
+        name: projectName || 'PLOT_BOUNDARY',
+        layer: 'BOUNDARY',
+        points: polygon,
+        closed: true,
+        areaLabel: `${formatNumber(rawTotalSqFt, 1)} sqft`,
+        colorIndex: 7,
+      },
+      ...(partition?.polygons.map((poly, idx) => ({
+        name: shares[idx]?.label ?? `SHARE_${idx + 1}`,
+        layer: 'BATWARA_SHARES',
+        points: poly,
+        closed: true,
+        areaLabel: `${formatNumber(partition.areasSqFt[idx] ?? 0, 1)} sqft`,
+        colorIndex: (idx % 6) + 1,
+      })) ?? []),
+      ...(partition?.roadPolygon && partition.roadPolygon.length >= 3
+        ? [{ name: 'ROAD_PASSAGE', layer: 'PASSAGE', points: partition.roadPolygon, closed: true, colorIndex: 8 }]
+        : []),
+    ];
+    downloadTextFile(
+      `${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.dxf`,
+      exportPolygonsToDxf(entities, 'ft'),
+      'application/dxf'
+    );
+    notify(tr(lang, 'batDxfExported'));
+  };
+
+  const handleImportDxf = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const parsed = typeof reader.result === 'string' ? parseDxfPolygons(reader.result, true) : [];
+      const first = parsed.find((p) => p.points.length >= 3);
+      if (!first) {
+        notify(tr(lang, 'batDxfEmpty'));
+        return;
+      }
+      commitPolygon(first.points);
+      setProjectName(file.name.replace(/\.dxf$/i, ''));
+      resetCadView();
+      notify(`${tr(lang, 'batDxfImported')} (${first.points.length} pts)`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const exportGeoJson = () => {
+    const fc = exportLocalPolygonToGeoJson(polygon, {
+      name: projectName,
+      areaSqFt: Number(rawTotalSqFt.toFixed(2)),
+      angleDeg,
+      mode,
+      roadWidthFt,
+      shares: shares.length,
+    });
+    downloadTextFile(
+      `${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.geojson`,
+      JSON.stringify(fc, null, 2),
+      'application/geo+json'
+    );
+    notify(tr(lang, 'geoJsonExported'));
+  };
+
+  const addRectangle = () => {
+    commitPolygon([
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 50 },
+      { x: 0, y: 50 },
+    ]);
+    resetCadView();
+  };
+
   const ftShort = lengthUnitShort('ft', lang, 'ft');
 
   return (
@@ -370,6 +533,16 @@ ${shareEls}
           <p>{tr(lang, 'batDesc')}</p>
         </div>
         <div className="row">
+          <button type="button" className="btn btn-sm" onClick={() => dxfInputRef.current?.click()}>
+            <Upload size={14} aria-hidden="true" /> {tr(lang, 'importDxf')}
+          </button>
+          <input ref={dxfInputRef} type="file" accept=".dxf" hidden onChange={handleImportDxf} />
+          <button type="button" className="btn btn-sm" onClick={exportDxf}>
+            <Download size={14} aria-hidden="true" /> DXF
+          </button>
+          <button type="button" className="btn btn-sm" onClick={exportGeoJson}>
+            <Download size={14} aria-hidden="true" /> GeoJSON
+          </button>
           <button type="button" className="btn btn-sm" onClick={exportSvg}>
             <Download size={14} aria-hidden="true" /> {tr(lang, 'svg')}
           </button>
@@ -391,25 +564,27 @@ ${shareEls}
       <div className="cad-layout">
         <div className="stack">
           <div className="cad-canvas-card">
-            <div className="cad-canvas-toolbar" role="toolbar" aria-label="CAD plot loader and snap controls">
+            <div className="cad-canvas-toolbar" role="toolbar" aria-label="CAD plot loader and controls">
               <div className="row" style={{ gap: 6 }}>
                 <select
                   aria-label={tr(lang, 'batLoadPlaceholder')}
                   className="select"
-                  style={{ width: 'auto', minBlockSize: 32, padding: '4px 8px', fontSize: '0.82rem' }}
+                  style={{ width: 'auto', minBlockSize: 30, padding: '3px 8px', fontSize: '0.8rem' }}
                   defaultValue=""
                   onChange={(e) => {
                     const v = e.target.value;
                     if (!v) return;
                     const presetMatch = PRESET_PLOTS.find((p) => p.id === v);
                     if (presetMatch) {
-                      setPolygon(presetMatch.pts.map((pt) => ({ ...pt })));
+                      commitPolygon(presetMatch.pts.map((pt) => ({ ...pt })));
                       setProjectName(`${presetMatch.label} — Batwara`);
+                      resetCadView();
                     } else {
                       const saved = savedPlots.find((p) => p.id === v);
                       if (saved?.localPoints && saved.localPoints.length >= 3) {
-                        setPolygon(saved.localPoints.map((pt) => ({ ...pt })));
+                        commitPolygon(saved.localPoints.map((pt) => ({ ...pt })));
                         setProjectName(`${saved.name} — Batwara`);
+                        resetCadView();
                       }
                     }
                     e.target.value = '';
@@ -427,18 +602,50 @@ ${shareEls}
                     </optgroup>
                   )}
                 </select>
-                <label htmlFor="cad-snap" className="row" style={{ fontSize: '0.8rem', fontWeight: 600, gap: 4 }}>
+                <button type="button" className="btn btn-sm" onClick={addRectangle} title={tr(lang, 'batAddRect')}>
+                  <Square size={12} aria-hidden="true" /> {tr(lang, 'batAddRect')}
+                </button>
+                <button type="button" className="btn btn-icon btn-sm" disabled={undoStack.length === 0} onClick={handleUndoPoly} title={tr(lang, 'undo')} aria-label={tr(lang, 'undo')}>
+                  <Undo2 size={13} aria-hidden="true" />
+                </button>
+                <button type="button" className="btn btn-icon btn-sm" disabled={redoStack.length === 0} onClick={handleRedoPoly} title={tr(lang, 'redo')} aria-label={tr(lang, 'redo')}>
+                  <Redo2 size={13} aria-hidden="true" />
+                </button>
+                <label htmlFor="cad-snap" className="row" style={{ fontSize: '0.78rem', fontWeight: 600, gap: 4 }}>
                   {tr(lang, 'batSnap')}:
-                  <select id="cad-snap" className="select" style={{ width: 'auto', minBlockSize: 30, padding: '2px 6px', fontSize: '0.78rem' }} value={snapFt} onChange={(e) => setSnapFt(Number(e.target.value))}>
+                  <select id="cad-snap" className="select" style={{ width: 'auto', minBlockSize: 28, padding: '2px 6px', fontSize: '0.76rem' }} value={snapFt} onChange={(e) => setSnapFt(Number(e.target.value))}>
                     <option value={0}>{tr(lang, 'batSnapOff')}</option>
                     <option value={0.5}>0.5 {ftShort}</option>
                     <option value={1}>1 {ftShort}</option>
                     <option value={5}>5 {ftShort}</option>
                   </select>
                 </label>
+                <button
+                  type="button"
+                  className={`btn btn-sm${snapVertex ? ' btn-primary' : ''}`}
+                  aria-pressed={snapVertex}
+                  onClick={() => setSnapVertex((v) => !v)}
+                  title={tr(lang, 'batSnapVertex')}
+                >
+                  {tr(lang, 'batSnapVertex')}
+                </button>
               </div>
-              <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', fontWeight: 700 }}>
-                {tr(lang, 'total')}: {formatNumber(rawTotalSqFt, 2)} {tr(lang, 'sqft')} · {localizeBreakdown(formatSplitBreakdown(rawTotalSqFt, prefs), lang)}
+              <div className="row" style={{ gap: 5 }}>
+                <button type="button" className="btn btn-icon btn-sm" onClick={() => setCadZoom((z) => Math.max(0.5, Number((z / 1.25).toFixed(2))))} title={tr(lang, 'batZoomOut')} aria-label={tr(lang, 'batZoomOut')}>
+                  <ZoomOut size={13} aria-hidden="true" />
+                </button>
+                <span className="mono" style={{ fontSize: '0.74rem', minWidth: 38, textAlign: 'center' }}>
+                  {Math.round(cadZoom * 100)}%
+                </span>
+                <button type="button" className="btn btn-icon btn-sm" onClick={() => setCadZoom((z) => Math.min(6, Number((z * 1.25).toFixed(2))))} title={tr(lang, 'batZoomIn')} aria-label={tr(lang, 'batZoomIn')}>
+                  <ZoomIn size={13} aria-hidden="true" />
+                </button>
+                <button type="button" className="btn btn-icon btn-sm" onClick={resetCadView} title={tr(lang, 'batResetView')} aria-label={tr(lang, 'batResetView')}>
+                  <Maximize2 size={13} aria-hidden="true" />
+                </button>
+                <button type="button" className="btn btn-icon btn-sm" onClick={resetCadView} title={tr(lang, 'batFitView')} aria-label={tr(lang, 'batFitView')}>
+                  <RotateCcw size={13} aria-hidden="true" />
+                </button>
               </div>
             </div>
 
@@ -446,9 +653,14 @@ ${shareEls}
               ref={svgRef}
               className="cad-svg"
               viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+              onPointerDown={handleSvgPointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={endDrag}
               onPointerCancel={endDrag}
+              onWheel={(e) => {
+                e.preventDefault();
+                setCadZoom((z) => Math.min(6, Math.max(0.5, Number((z * (e.deltaY < 0 ? 1.12 : 0.89)).toFixed(3)))));
+              }}
               role="img"
               aria-label={tr(lang, 'batTitle')}
             >
@@ -459,98 +671,123 @@ ${shareEls}
               </defs>
               <rect width={SVG_W} height={SVG_H} fill="url(#cad-grid)" />
 
-              {partition?.roadPolygon && partition.roadPolygon.length >= 3 && (
-                <>
-                  <polygon
-                    points={partition.roadPolygon.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ')}
-                    fill="#94a3b8"
-                    fillOpacity="0.4"
-                    stroke="#475569"
-                    strokeDasharray="6 4"
-                    strokeWidth="1.5"
-                  />
-                  {(() => {
-                    const c = transform(polygonCentroid2D(partition.roadPolygon));
-                    return (
-                      <text x={c.x} y={c.y} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#334155">
-                        {tr(lang, 'batPassage')} ({roadWidthFt} {ftShort})
-                      </text>
-                    );
-                  })()}
-                </>
-              )}
-
-              {partition?.polygons.map((poly, idx) => {
-                if (poly.length < 3) return null;
-                const ptsStr = poly.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ');
-                const sh = shares[idx];
-                const c = transform(polygonCentroid2D(poly));
-                const area = partition.areasSqFt[idx] ?? 0;
-                return (
-                  <g key={sh?.id ?? idx}>
+              <g transform={`translate(${SVG_W / 2 + cadPan.x} ${SVG_H / 2 + cadPan.y}) scale(${cadZoom}) translate(${-SVG_W / 2} ${-SVG_H / 2})`}>
+                {partition?.roadPolygon && partition.roadPolygon.length >= 3 && (
+                  <>
                     <polygon
-                      points={ptsStr}
-                      fill={sh?.color ?? '#145c43'}
-                      fillOpacity="0.24"
-                      stroke={sh?.color ?? '#145c43'}
-                      strokeWidth="2"
-                      strokeLinejoin="round"
+                      points={partition.roadPolygon.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ')}
+                      fill="#94a3b8"
+                      fillOpacity="0.4"
+                      stroke="#475569"
+                      strokeDasharray="6 4"
+                      strokeWidth={1.5 / cadZoom}
                     />
-                    <text x={c.x} y={c.y - 4} textAnchor="middle" fontSize="13" fontWeight="800" fill="#10291f">
-                      {sh?.label}
-                    </text>
-                    <text x={c.x} y={c.y + 12} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#1f3b30">
-                      {formatNumber(area, 1)} {tr(lang, 'sqft')}
-                    </text>
-                  </g>
-                );
-              })}
+                    {(() => {
+                      const c = transform(polygonCentroid2D(partition.roadPolygon));
+                      return (
+                        <text x={c.x} y={c.y} textAnchor="middle" fontSize={10.5 / cadZoom} fontWeight="700" fill="#334155">
+                          {tr(lang, 'batPassage')} ({roadWidthFt} {ftShort})
+                        </text>
+                      );
+                    })()}
+                  </>
+                )}
 
-              <polygon
-                points={polygon.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ')}
-                fill="none"
-                stroke={selfIntersecting ? '#d13426' : '#0f3d2e'}
-                strokeWidth="2.4"
-              />
-              {polygon.map((p, idx) => {
-                const q = transform(p);
-                const next = polygon[(idx + 1) % polygon.length];
-                const qNext = transform(next);
-                const edgeFt = Math.hypot(next.x - p.x, next.y - p.y);
-                return (
-                  <g key={idx}>
-                    <text
-                      x={(q.x + qNext.x) / 2}
-                      y={(q.y + qNext.y) / 2 - 7}
-                      textAnchor="middle"
-                      fontSize="10"
-                      fontWeight="700"
-                      fill="#163b2d"
-                    >
-                      {formatNumber(edgeFt, 1)} {ftShort}
-                    </text>
-                    <circle
-                      cx={q.x}
-                      cy={q.y}
-                      r={9}
-                      fill="#d96b27"
-                      stroke="#fff"
-                      strokeWidth="2.5"
-                      style={{ cursor: 'grab' }}
-                      onPointerDown={(e) => {
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        dragSnapRef.current = liveSnapshot;
-                        setActiveSnapshot(liveSnapshot);
-                        setDraggingIdx(idx);
-                      }}
-                    />
-                    <text x={q.x} y={q.y + 3.5} textAnchor="middle" fontSize="9" fontWeight="700" fill="#fff" style={{ pointerEvents: 'none' }}>
-                      {idx + 1}
-                    </text>
-                  </g>
-                );
-              })}
+                {partition?.polygons.map((poly, idx) => {
+                  if (poly.length < 3) return null;
+                  const ptsStr = poly.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ');
+                  const sh = shares[idx];
+                  const c = transform(polygonCentroid2D(poly));
+                  const area = partition.areasSqFt[idx] ?? 0;
+                  return (
+                    <g key={sh?.id ?? idx}>
+                      <polygon
+                        points={ptsStr}
+                        fill={sh?.color ?? '#145c43'}
+                        fillOpacity="0.24"
+                        stroke={sh?.color ?? '#145c43'}
+                        strokeWidth={2 / cadZoom}
+                        strokeLinejoin="round"
+                      />
+                      <text x={c.x} y={c.y - 4 / cadZoom} textAnchor="middle" fontSize={13 / cadZoom} fontWeight="800" fill="#10291f">
+                        {sh?.label}
+                      </text>
+                      <text x={c.x} y={c.y + 12 / cadZoom} textAnchor="middle" fontSize={10.5 / cadZoom} fontWeight="600" fill="#1f3b30">
+                        {formatNumber(area, 1)} {tr(lang, 'sqft')}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                <polygon
+                  points={polygon.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ')}
+                  fill="none"
+                  stroke={selfIntersecting ? '#d13426' : '#0f3d2e'}
+                  strokeWidth={2.4 / cadZoom}
+                />
+                {polygon.map((p, idx) => {
+                  const q = transform(p);
+                  const next = polygon[(idx + 1) % polygon.length];
+                  const qNext = transform(next);
+                  const edgeFt = Math.hypot(next.x - p.x, next.y - p.y);
+                  return (
+                    <g key={idx}>
+                      <text
+                        x={(q.x + qNext.x) / 2}
+                        y={(q.y + qNext.y) / 2 - 7 / cadZoom}
+                        textAnchor="middle"
+                        fontSize={10 / cadZoom}
+                        fontWeight="700"
+                        fill="#163b2d"
+                      >
+                        {formatNumber(edgeFt, 1)} {ftShort}
+                      </text>
+                      <circle
+                        cx={q.x}
+                        cy={q.y}
+                        r={9 / cadZoom}
+                        fill="#c45d2a"
+                        stroke="#fff"
+                        strokeWidth={2.2 / cadZoom}
+                        style={{ cursor: 'grab' }}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          setUndoStack((u) => [...u.slice(-24), polygon.map((pt) => ({ ...pt }))]);
+                          setRedoStack([]);
+                          dragSnapRef.current = liveSnapshot;
+                          setActiveSnapshot(liveSnapshot);
+                          setDraggingIdx(idx);
+                        }}
+                      />
+                      <text x={q.x} y={q.y + 3.2 / cadZoom} textAnchor="middle" fontSize={9 / cadZoom} fontWeight="700" fill="#fff" style={{ pointerEvents: 'none' }}>
+                        {idx + 1}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
             </svg>
+          </div>
+
+          {/* Mathematical Area Reconciliation Status */}
+          <div className={`reconcile-banner ${validation.reconciled ? 'ok' : 'warn'}`} role="status">
+            <div className="row-between">
+              <span className="row" style={{ gap: 6, fontWeight: 700 }}>
+                {validation.reconciled ? (
+                  <CheckCircle2 size={15} aria-hidden="true" />
+                ) : (
+                  <AlertTriangle size={15} aria-hidden="true" />
+                )}
+                {validation.reconciled ? tr(lang, 'batReconciled') : tr(lang, 'batUnreconciled')}
+              </span>
+              <span className="mono">
+                Δ {formatNumber(Math.abs(validation.unassignedDiffSqFt), 3)} sq.ft ({tr(lang, 'batToleranceNote')} ±{validation.toleranceSqFt})
+              </span>
+            </div>
+            <div className="mono" style={{ fontSize: '0.73rem', opacity: 0.9 }}>
+              {tr(lang, 'total')}: {formatNumber(validation.originalAreaSqFt, 2)} sq.ft = Parcels {formatNumber(validation.sumParcelsSqFt, 2)} + {tr(lang, 'batPassage')} {formatNumber(validation.roadAreaSqFt, 2)}
+            </div>
           </div>
 
           {selfIntersecting && (

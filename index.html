@@ -3,10 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#145c43" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var t = localStorage.getItem('zameencad_theme_v1');
+        if (t === 'dark' || t === 'light') {
+          document.querySelector('meta[name="color-scheme"]').content = t;
+        }
+      } catch (e) {}
+    </script>
+    <meta name="theme-color" content="#144d38" />
     <meta
       name="description"
-      content="ZameenCAD Bihar is an offline-first Bihar land measurement PWA featuring exact Laggi &amp; Kattha conversions, Batwara plot division CAD, ArcGIS satellite measurement, and A4 land reports."
+      content="ZameenCAD 2.0 — Professional offline-first Bihar land intelligence, Naksha PDF Studio, Batwara CAD, GIS measurement, DXF/GeoJSON interop, and A4 Land Report platform."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -16,7 +25,7 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <title>ZameenCAD Bihar — Land Measurement, Batwara &amp; Report Studio</title>
+    <title>ZameenCAD 2.0 — Bihar Land Intelligence &amp; Survey CAD</title>
   </head>
   <body>
     <div id="root"></div>

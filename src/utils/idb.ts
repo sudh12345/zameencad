@@ -7,6 +7,7 @@ export const IDB_VERSION = 1;
 export const HEAVY_STORAGE_KEYS = {
   reports: 'zameencad_reports_v1',
   batwara: 'zameencad_batwara_v1',
+  projects: 'zameencad_projects_v1',
   nakshaDoc: 'zameencad_naksha_doc_v1',
   nakshaState: 'zameencad_naksha_state_v1',
 } as const;
@@ -277,4 +278,14 @@ export async function clearNakshaSession(): Promise<void> {
     idbDelete(HEAVY_STORAGE_KEYS.nakshaState),
   ]);
 }
+
+export async function loadProjectsIdb<T>(): Promise<T[]> {
+  const val = await idbGet<T[]>(HEAVY_STORAGE_KEYS.projects);
+  return Array.isArray(val) ? val : [];
+}
+
+export async function saveProjectsIdb<T>(projects: T[]): Promise<boolean> {
+  return idbSet(HEAVY_STORAGE_KEYS.projects, projects);
+}
+
 

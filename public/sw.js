@@ -1,10 +1,15 @@
-const CACHE_NAME = 'zameencad-bihar-v6';
+const CACHE_NAME = 'zameencad-bihar-v7';
 const BASE = new URL(self.registration.scope).pathname;
 const SHELL_URLS = [BASE, `${BASE}index.html`, `${BASE}favicon.svg`, `${BASE}manifest.webmanifest`];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)));
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

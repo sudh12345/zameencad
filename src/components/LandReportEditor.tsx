@@ -3,6 +3,7 @@ import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import {
   ArrowDownToLine,
+  Copy,
   Download,
   FilePlus2,
   ImagePlus,
@@ -371,6 +372,27 @@ export function LandReportEditor({
             }}
           >
             <Save size={13} aria-hidden="true" /> {tr(lang, 'save')}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.3)', minBlockSize: 28, padding: '2px 8px' }}
+            onClick={() => {
+              const copy: ReportDocument = {
+                ...report,
+                id: makeId('rpt'),
+                title: `${report.title} (Copy)`,
+                updatedAt: new Date().toISOString(),
+                entries: report.entries.map((en) => ({ ...en, id: makeId('row') })),
+                maps: report.maps.map((mp) => ({ ...mp, id: makeId('rmap') })),
+              };
+              onChangeReport(copy);
+              onSaveReport(copy);
+              notify(tr(lang, 'repDuplicatedMsg'));
+            }}
+            title={tr(lang, 'repDuplicate')}
+          >
+            <Copy size={13} aria-hidden="true" />
           </button>
           <button
             type="button"

@@ -1,32 +1,53 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
   Calculator,
   FileText,
   FolderKanban,
+  FolderOpen,
   GitBranch,
-  Home,
+  LayoutDashboard,
   Languages,
   Map as MapIcon,
   MapPin,
+  Menu,
+  Monitor,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  Ruler,
+  ScrollText,
+  Search,
+  Settings,
+  Sun,
   Triangle,
+  Wifi,
+  WifiOff,
+  X,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { BrandLogo } from './components/BrandMark';
+import { CommandPalette } from './components/CommandPalette';
 import { FloatingCalculator } from './components/FloatingCalculator';
 import { GeometryCalculator } from './components/GeometryCalculator';
-import { HomeView } from './components/HomeView';
+import { DashboardView } from './components/DashboardView';
+import { MeasureHubView } from './components/MeasureHubView';
+import { ProjectsView } from './components/ProjectsView';
+import { SettingsView } from './components/SettingsView';
 import { UnitConverter } from './components/UnitConverter';
 import { UnitSettingsDialog } from './components/UnitSettingsDialog';
 import { tr } from './data/i18n';
 import type { Lang } from './data/i18n';
 import { formatSplitBreakdown, getActiveStandardBadge } from './data/units';
+import { applyServiceWorkerUpdate, SW_UPDATE_EVENT } from './main';
 import type {
   AppBackupPayload,
   AppRoute,
   GeometryToolId,
   HistoryRecord,
-  MapWorkspaceMode,
+  LandProject,
   PreloadedNakshaOverlay,
   RecordsTabId,
   ReportDocument,
@@ -40,22 +61,32 @@ import {
   HEAVY_STORAGE_KEYS,
   hydrateHeavyStores,
   idbSet,
+  loadProjectsIdb,
   registerIdbErrorHandler,
+  saveProjectsIdb,
 } from './utils/idb';
 import {
+  buildBackupPayload,
   createSamplePlots,
+  downloadTextFile,
   escapeXml,
+  loadActiveProjectId,
   loadHistory,
   loadLang,
   loadPlots,
   loadPreferences,
+  loadSidebarCollapsed,
   makeId,
   registerStorageErrorHandler,
+  saveActiveProjectId,
   saveHistory,
   saveLang,
   savePlots,
   savePreferences,
+  saveSidebarCollapsed,
 } from './utils/storage';
+import { applyThemePreference, loadThemePreference, THEME_STORAGE_KEY } from './utils/theme';
+import type { ThemePreference } from './utils/theme';
 
 // Lazy-load heavy modules to split the production bundle cleanly
 const NakshaStudio = lazy(() =>
@@ -96,7 +127,7 @@ function createInitialReport(): ReportDocument {
     notes: 'Field measurements verified using tape and diagonal check. Provisional estimate only.',
     entries: [
       { id: makeId('row'), khata: '142', khesra: '3118', rakba: '2 Kattha (6.25 Dismil)', color: '#145c43', owner: 'Part A' },
-      { id: makeId('row'), khata: '142', khesra: '3119', rakba: '1 Kattha 10 Dhur', color: '#d96b27', owner: 'Part B' },
+      { id: makeId('row'), khata: '142', khesra: '3119', rakba: '1 Kattha 10 Dhur', color: '#c45d2a', owner: 'Part B' },
     ],
     maps: [],
     sellerName: '',
@@ -116,9 +147,39 @@ function ViewFallback({ lang }: { lang: Lang }) {
   );
 }
 
+interface NavItemDef {
+  id: AppRoute;
+  labelKey: string;
+  group: 'workspace' | 'cad' | 'tools' | 'data';
+  icon: LucideIcon;
+}
+
+const NAV_DEFS: NavItemDef[] = [
+  { id: 'dashboard', labelKey: 'navDashboard', group: 'workspace', icon: LayoutDashboard },
+  { id: 'projects', labelKey: 'navProjects', group: 'workspace', icon: FolderKanban },
+  { id: 'measure', labelKey: 'navMeasureHub', group: 'workspace', icon: Ruler },
+  { id: 'map', labelKey: 'navMapWorkspace', group: 'cad', icon: MapIcon },
+  { id: 'naksha', labelKey: 'navNakshaStudio', group: 'cad', icon: ScrollText },
+  { id: 'batwara', labelKey: 'navBatwaraCad', group: 'cad', icon: GitBranch },
+  { id: 'geometry', labelKey: 'navGeometryTools', group: 'tools', icon: Triangle },
+  { id: 'converter', labelKey: 'navUnitConverter', group: 'tools', icon: ArrowLeftRight },
+  { id: 'report', labelKey: 'navLandReports', group: 'data', icon: FileText },
+  { id: 'records', labelKey: 'navRecordsHistory', group: 'data', icon: FolderOpen },
+  { id: 'settings', labelKey: 'navSettings', group: 'data', icon: Settings },
+];
+
 export default function App() {
-  const [route, setRoute] = useState<AppRoute>('home');
-  const [mapMode, setMapMode] = useState<MapWorkspaceMode>('naksha');
+  const [route, setRoute] = useState<AppRoute>('dashboard');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => loadSidebarCollapsed());
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [theme, setTheme] = useState<ThemePreference>(() => loadThemePreference());
+  const [online, setOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
+  const [openCreateProjectSignal, setOpenCreateProjectSignal] = useState(0);
+
   const [preloadedOverlay, setPreloadedOverlay] = useState<PreloadedNakshaOverlay | null>(null);
   const [lang, setLang] = useState<Lang>(() => loadLang());
   const [geomTool, setGeomTool] = useState<GeometryToolId>('heron');
@@ -132,6 +193,8 @@ export default function App() {
     const existing = loadPlots();
     return existing.length > 0 ? existing : createSamplePlots();
   });
+  const [projects, setProjects] = useState<LandProject[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() => loadActiveProjectId());
   const [batwaraProjects, setBatwaraProjects] = useState<SavedBatwaraProject[]>([]);
   const [reports, setReports] = useState<ReportDocument[]>([]);
   const [heavyReady, setHeavyReady] = useState(false);
@@ -150,13 +213,59 @@ export default function App() {
     registerIdbErrorHandler(notify);
   }, [notify]);
 
-  // Hydrate heavy stores from IndexedDB (with one-time migration from legacy localStorage keys)
+  // Theme application & cross-tab synchronization
+  useEffect(() => {
+    applyThemePreference(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === THEME_STORAGE_KEY) {
+        setTheme(loadThemePreference());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  // Online / offline status & safe SW update banner
+  useEffect(() => {
+    const goOnline = () => setOnline(true);
+    const goOffline = () => setOnline(false);
+    const onSwUpdate = () => setSwUpdateAvailable(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    window.addEventListener(SW_UPDATE_EVENT, onSwUpdate);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+      window.removeEventListener(SW_UPDATE_EVENT, onSwUpdate);
+    };
+  }, []);
+
+  // Global keyboard shortcuts (Ctrl/Cmd+K Command Palette, Ctrl+. Calculator)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((o) => !o);
+      } else if ((e.metaKey || e.ctrlKey) && e.key === '.') {
+        e.preventDefault();
+        setCalcOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Hydrate heavy stores + projects from IndexedDB
   useEffect(() => {
     let active = true;
-    hydrateHeavyStores().then((res) => {
+    Promise.all([hydrateHeavyStores(), loadProjectsIdb<LandProject>()]).then(([res, loadedProjects]) => {
       if (!active) return;
       setReports(res.reports);
       setBatwaraProjects(res.batwaraProjects);
+      setProjects(loadedProjects);
       setHeavyReady(true);
       if (res.migratedCount > 0) {
         notify(tr(loadLang(), 'recMigratedNote'));
@@ -171,6 +280,8 @@ export default function App() {
   useEffect(() => { savePreferences(prefs); }, [prefs]);
   useEffect(() => { savePlots(plots); }, [plots]);
   useEffect(() => { saveHistory(history); }, [history]);
+  useEffect(() => { saveActiveProjectId(activeProjectId); }, [activeProjectId]);
+  useEffect(() => { saveSidebarCollapsed(sidebarCollapsed); }, [sidebarCollapsed]);
 
   // Persist heavy stores only after initial IndexedDB hydration completes
   useEffect(() => {
@@ -184,10 +295,25 @@ export default function App() {
   }, [reports, heavyReady]);
 
   useEffect(() => {
+    if (!heavyReady) return;
+    void saveProjectsIdb(projects);
+  }, [projects, heavyReady]);
+
+  useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(''), 3400);
     return () => clearTimeout(t);
   }, [toast]);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) ?? null,
+    [projects, activeProjectId]
+  );
+
+  const navigate = useCallback((next: AppRoute) => {
+    setRoute(next);
+    setDrawerOpen(false);
+  }, []);
 
   const logHistory = useCallback(
     (category: HistoryRecord['category'], title: string, inputsSummary: string, primaryResult: string, areaSqFt?: number) => {
@@ -200,26 +326,28 @@ export default function App() {
         primaryResult,
         areaSqFt,
         standardId: prefs.standardId,
+        projectId: activeProjectId ?? undefined,
       };
-      setHistory((prev) => [rec, ...prev.slice(0, 119)]);
+      setHistory((prev) => [rec, ...prev.slice(0, 149)]);
     },
-    [prefs.standardId]
+    [prefs.standardId, activeProjectId]
   );
 
   const handleSavePlot = (plot: SavedMapPlot) => {
-    setPlots((prev) => [plot, ...prev]);
+    const stamped: SavedMapPlot = activeProjectId ? { ...plot, projectId: activeProjectId } : plot;
+    setPlots((prev) => [stamped, ...prev]);
   };
 
   const handleOpenInBatwara = (plot: SavedMapPlot) => {
     setIncomingBatwaraProject(null);
     setIncomingBatwaraPlot(plot);
-    setRoute('batwara');
+    navigate('batwara');
   };
 
   const handleOpenBatwaraProject = (proj: SavedBatwaraProject) => {
     setIncomingBatwaraPlot(null);
     setIncomingBatwaraProject(proj);
-    setRoute('batwara');
+    navigate('batwara');
   };
 
   const handleClearIncomingBatwara = useCallback(() => {
@@ -227,13 +355,36 @@ export default function App() {
     setIncomingBatwaraProject(null);
   }, []);
 
+  const handleSelectActiveProject = useCallback(
+    (proj: LandProject) => {
+      setActiveProjectId(proj.id);
+      setActiveReport((prev) => ({
+        ...prev,
+        projectId: proj.id,
+        district: proj.district || prev.district,
+        thanaAnchal: proj.anchal || prev.thanaAnchal,
+        mouza: proj.mouza || prev.mouza,
+        khataNo: proj.khataNo || prev.khataNo,
+        plotNo: proj.khesraNo || prev.plotNo,
+      }));
+      notify(`${tr(lang, 'projOpened')}: ${proj.name}`);
+      navigate('dashboard');
+    },
+    [lang, navigate, notify]
+  );
+
+  const handleCreateProjectFromDashboard = useCallback(() => {
+    setOpenCreateProjectSignal((n) => n + 1);
+    navigate('projects');
+  }, [navigate]);
+
   const handleAddMapToReport = (mapItem: ReportEmbeddedMap) => {
     setActiveReport((prev) => ({
       ...prev,
       maps: [...prev.maps, mapItem],
       updatedAt: new Date().toISOString(),
     }));
-    setRoute('report');
+    navigate('report');
   };
 
   const handleAddPlotToReport = (plot: SavedMapPlot, snapshotDataUrl?: string) => {
@@ -308,13 +459,13 @@ export default function App() {
       maps: [...prev.maps, mapEntry],
       updatedAt: new Date().toISOString(),
     }));
-    setRoute('report');
+    navigate('report');
     notify(tr(lang, 'addToReport'));
   };
 
   const handleSendToSatelliteOverlay = useCallback((overlay: PreloadedNakshaOverlay) => {
     setPreloadedOverlay(overlay);
-    setMapMode('satellite');
+    setRoute('map');
   }, []);
 
   const handleConsumePreloadedOverlay = useCallback(() => {
@@ -322,16 +473,35 @@ export default function App() {
   }, []);
 
   const handleSaveReport = (doc: ReportDocument) => {
+    const stamped: ReportDocument = activeProjectId && !doc.projectId ? { ...doc, projectId: activeProjectId } : doc;
     setReports((prev) => {
-      const idx = prev.findIndex((r) => r.id === doc.id);
+      const idx = prev.findIndex((r) => r.id === stamped.id);
       if (idx >= 0) {
         const next = [...prev];
-        next[idx] = doc;
+        next[idx] = stamped;
         return next;
       }
-      return [doc, ...prev];
+      return [stamped, ...prev];
     });
   };
+
+  const handleExportBackup = useCallback(() => {
+    const payload = buildBackupPayload({
+      preferences: prefs,
+      projects,
+      plots,
+      batwaraProjects,
+      reports,
+      history,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadTextFile(
+      `zameencad-backup-${stamp}.zmap.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json'
+    );
+    notify(tr(lang, 'recBackupOk'));
+  }, [prefs, projects, plots, batwaraProjects, reports, history, lang, notify]);
 
   const handleRestoreBackup = (payload: AppBackupPayload) => {
     setPrefs(payload.preferences);
@@ -339,257 +509,454 @@ export default function App() {
     setBatwaraProjects(payload.batwaraProjects);
     setReports(payload.reports);
     setHistory(payload.history);
+    if (Array.isArray(payload.projects)) {
+      setProjects(payload.projects);
+    }
     setHeavyReady(true);
   };
 
+  const cycleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'system' ? 'light' : prev === 'light' ? 'dark' : 'system'));
+  }, []);
+
+  const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
   const stdBadge = getActiveStandardBadge(prefs);
 
-  const navItems: Array<{ id: AppRoute; label: string; icon: typeof Home }> = [
-    { id: 'home', label: tr(lang, 'navHome'), icon: Home },
-    { id: 'geometry', label: tr(lang, 'navGeometry'), icon: Triangle },
-    { id: 'converter', label: tr(lang, 'navConverter'), icon: ArrowLeftRight },
-    { id: 'map', label: tr(lang, 'navMap'), icon: MapIcon },
+  const navGroups = useMemo(() => {
+    const labelFor = (g: NavItemDef['group']) => {
+      if (g === 'workspace') return lang === 'hi' ? 'कार्यक्षेत्र' : 'Workspace';
+      if (g === 'cad') return lang === 'hi' ? 'मैप एवं CAD' : 'Mapping & CAD';
+      if (g === 'tools') return lang === 'hi' ? 'माप उपकरण' : 'Survey Tools';
+      return lang === 'hi' ? 'रिपोर्ट और डेटा' : 'Records & System';
+    };
+    return (['workspace', 'cad', 'tools', 'data'] as const).map((group) => ({
+      group,
+      label: labelFor(group),
+      items: NAV_DEFS.filter((n) => n.group === group),
+    }));
+  }, [lang]);
+
+  const activeNavDef = NAV_DEFS.find((n) => n.id === route) ?? NAV_DEFS[0];
+  const activeRouteTitle = tr(lang, activeNavDef.labelKey);
+
+  const cmdNavItems = useMemo(
+    () =>
+      NAV_DEFS.map((n) => ({
+        id: n.id,
+        label: tr(lang, n.labelKey),
+        group: n.group,
+        icon: n.icon,
+      })),
+    [lang]
+  );
+
+  const mobileBottomItems: Array<{ id: AppRoute; label: string; icon: LucideIcon }> = [
+    { id: 'dashboard', label: tr(lang, 'navDashboard'), icon: LayoutDashboard },
+    { id: 'projects', label: tr(lang, 'navProjects'), icon: FolderKanban },
+    { id: 'naksha', label: tr(lang, 'mapModeNaksha'), icon: ScrollText },
     { id: 'batwara', label: tr(lang, 'navBatwara'), icon: GitBranch },
-    { id: 'report', label: tr(lang, 'navReport'), icon: FileText },
-    { id: 'records', label: tr(lang, 'navRecords'), icon: FolderKanban },
   ];
 
-  return (
-    <div className="app-shell">
-      <header className="app-header">
-        <button type="button" className="brand-btn" onClick={() => setRoute('home')}>
-          <BrandLogo size={34} />
-          <span>
-            <span className="brand-title">{tr(lang, 'appName')}</span>
-            <span className="brand-sub">{tr(lang, 'appSubtitle')}</span>
-          </span>
-        </button>
+  const isFullBleed = route === 'map' || route === 'naksha' || route === 'report' || route === 'batwara';
 
-        <nav className="desktop-nav" aria-label="Primary navigation">
-          {navItems.map((item) => {
+  const renderSidebarLinks = (closeOnPick: boolean) => (
+    <nav className="sidebar-nav" aria-label="Primary navigation">
+      {navGroups.map((grp) => (
+        <div key={grp.group}>
+          <div className="sidebar-group-label">{grp.label}</div>
+          {grp.items.map((item) => {
             const Icon = item.icon;
+            const label = tr(lang, item.labelKey);
             return (
               <button
                 key={item.id}
                 type="button"
-                className="nav-item"
+                className="sidebar-link"
                 aria-current={route === item.id ? 'page' : undefined}
-                onClick={() => setRoute(item.id)}
+                title={sidebarCollapsed && !closeOnPick ? label : undefined}
+                onClick={() => {
+                  setRoute(item.id);
+                  if (closeOnPick) setDrawerOpen(false);
+                }}
               >
-                <Icon size={15} aria-hidden="true" />
-                {item.label}
+                <Icon size={16} aria-hidden="true" />
+                <span>{label}</span>
               </button>
             );
           })}
-        </nav>
+        </div>
+      ))}
+    </nav>
+  );
 
-        <div className="header-actions">
+  return (
+    <div className={`app-shell${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
+      {/* Desktop Collapsible Sidebar */}
+      <aside className="app-sidebar">
+        <div className="sidebar-brand">
           <button
             type="button"
-            className="header-chip"
-            onClick={() => setCalcOpen(true)}
-            aria-label={tr(lang, 'openCalculator')}
-            title={tr(lang, 'openCalculator')}
+            className="brand-btn"
+            onClick={() => navigate('dashboard')}
+            aria-label={tr(lang, 'appName')}
           >
-            <Calculator size={14} aria-hidden="true" />
+            <BrandLogo size={30} />
+            <span className="brand-text">
+              <span className="brand-title">{tr(lang, 'appName')}</span>
+              <span className="brand-sub">{tr(lang, 'appSubtitle')}</span>
+            </span>
           </button>
           <button
             type="button"
-            className="header-chip"
-            onClick={() => setLang((l) => (l === 'en' ? 'hi' : 'en'))}
-            aria-label={tr(lang, 'toggleLanguage')}
+            className="sidebar-collapse-btn"
+            onClick={() => setSidebarCollapsed(true)}
+            aria-label={lang === 'hi' ? 'साइडबार संकुचित करें' : 'Collapse sidebar'}
+            title={lang === 'hi' ? 'साइडबार संकुचित करें' : 'Collapse sidebar'}
           >
-            <Languages size={14} aria-hidden="true" />
-            {lang === 'en' ? 'हिन्दी' : 'EN'}
-          </button>
-          <button
-            type="button"
-            className="header-chip"
-            onClick={() => setSettingsOpen(true)}
-            aria-label={tr(lang, 'openSettings')}
-          >
-            <MapPin size={14} aria-hidden="true" />
-            {stdBadge}
+            <PanelLeftClose size={15} aria-hidden="true" />
           </button>
         </div>
-      </header>
 
-      <div className="estimate-bar" role="note">
-        <AlertCircle size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
-        <span>{tr(lang, 'estimateBanner')}</span>
-      </div>
+        {renderSidebarLinks(false)}
 
-      <main className={`app-main${route === 'map' || route === 'report' || route === 'batwara' ? ' full-bleed' : ''}`}>
-        {route === 'home' && (
-          <HomeView
-            lang={lang}
-            prefs={prefs}
-            plots={plots}
-            historyCount={history.length}
-            batwaraCount={batwaraProjects.length}
-            reportCount={reports.length}
-            onNavigate={(r) => {
-              if (r === 'map') setMapMode('naksha');
-              setRoute(r);
-            }}
-            onOpenSatellite={() => {
-              setMapMode('satellite');
-              setRoute('map');
-            }}
-            onOpenGeometry={(tool) => {
-              setGeomTool(tool);
-              setRoute('geometry');
-            }}
-            onOpenRecords={(tab) => {
-              setRecordsTab(tab);
-              setRoute('records');
-            }}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onOpenCalc={() => setCalcOpen(true)}
-          />
-        )}
+        <div className="sidebar-footer">
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              className="sidebar-expand-btn"
+              onClick={() => setSidebarCollapsed(false)}
+              aria-label={lang === 'hi' ? 'साइडबार खोलें' : 'Expand sidebar'}
+              title={lang === 'hi' ? 'साइडबार खोलें' : 'Expand sidebar'}
+            >
+              <PanelLeftOpen size={15} aria-hidden="true" />
+            </button>
+          )}
+          <div className="sidebar-status-chip" title={online ? tr(lang, 'statusOnline') : tr(lang, 'statusOffline')}>
+            <span className={`online-dot${online ? '' : ' offline'}`} aria-hidden="true" />
+            <span>{online ? tr(lang, 'statusOnline') : tr(lang, 'statusOffline')}</span>
+          </div>
+        </div>
+      </aside>
 
-        {route === 'geometry' && (
-          <GeometryCalculator
-            lang={lang}
-            activeTool={geomTool}
-            onSelectTool={setGeomTool}
-            prefs={prefs}
-            onSavePlot={handleSavePlot}
-            onOpenInBatwara={handleOpenInBatwara}
-            onLogHistory={(title, summary, res, area) => logHistory('geometry', title, summary, res, area)}
-            notify={notify}
-          />
-        )}
-
-        {route === 'converter' && (
-          <UnitConverter
-            lang={lang}
-            prefs={prefs}
-            onChangePrefs={setPrefs}
-            onOpenSettings={() => setSettingsOpen(true)}
-            notify={notify}
-          />
-        )}
-
-        {route === 'map' && (
-          <div>
-            <div className="map-mode-switcher">
-              <div className="segmented" role="tablist" aria-label={tr(lang, 'navMap')}>
-                <button
-                  type="button"
-                  role="tab"
-                  className="seg-btn"
-                  aria-selected={mapMode === 'naksha'}
-                  onClick={() => setMapMode('naksha')}
-                >
-                  <FileText size={14} aria-hidden="true" style={{ marginRight: 5, verticalAlign: '-2px' }} />
-                  {tr(lang, 'mapModeNaksha')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className="seg-btn"
-                  aria-selected={mapMode === 'satellite'}
-                  onClick={() => setMapMode('satellite')}
-                >
-                  <MapIcon size={14} aria-hidden="true" style={{ marginRight: 5, verticalAlign: '-2px' }} />
-                  {tr(lang, 'mapModeSatellite')}
-                </button>
+      {/* Mobile Slide-Out Drawer */}
+      {drawerOpen && (
+        <>
+          <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
+          <aside className="mobile-drawer" role="dialog" aria-modal="true" aria-label="Navigation menu">
+            <div className="mobile-drawer-head">
+              <span className="brand-btn" style={{ padding: 0 }}>
+                <BrandLogo size={28} />
+                <span className="brand-text">
+                  <span className="brand-title">{tr(lang, 'appName')}</span>
+                  <span className="brand-sub">{tr(lang, 'appSubtitle')}</span>
+                </span>
+              </span>
+              <button
+                type="button"
+                className="sidebar-collapse-btn"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close menu"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            {renderSidebarLinks(true)}
+            <div className="sidebar-footer">
+              <div className="sidebar-status-chip">
+                {online ? <Wifi size={13} aria-hidden="true" /> : <WifiOff size={13} aria-hidden="true" />}
+                <span>{online ? tr(lang, 'statusOnline') : tr(lang, 'statusOffline')}</span>
               </div>
             </div>
+          </aside>
+        </>
+      )}
 
-            <Suspense fallback={<ViewFallback lang={lang} />}>
-              {mapMode === 'naksha' ? (
-                <NakshaStudio
-                  lang={lang}
-                  prefs={prefs}
-                  onSavePlot={handleSavePlot}
-                  onOpenInBatwara={handleOpenInBatwara}
-                  onAddNakshaPlotToReport={handleAddPlotToReport}
-                  onSendToSatelliteOverlay={handleSendToSatelliteOverlay}
-                  onLogHistory={(title, summary, res, area) => logHistory('naksha', title, summary, res, area)}
-                  notify={notify}
-                />
-              ) : (
-                <SatelliteMap
-                  lang={lang}
-                  prefs={prefs}
-                  preloadedOverlay={preloadedOverlay}
-                  onConsumePreloadedOverlay={handleConsumePreloadedOverlay}
-                  onOpenSettings={() => setSettingsOpen(true)}
-                  onSavePlot={handleSavePlot}
-                  onOpenInBatwara={handleOpenInBatwara}
-                  onLogHistory={(title, summary, res, area) => logHistory('map', title, summary, res, area)}
-                  notify={notify}
-                />
+      {/* Main Column */}
+      <div className="app-column">
+        <header className="app-topbar">
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              onClick={() => setDrawerOpen(true)}
+              aria-label={lang === 'hi' ? 'मेन्यू खोलें' : 'Open menu'}
+            >
+              <Menu size={18} aria-hidden="true" />
+            </button>
+            <div className="topbar-title-wrap">
+              <span className="topbar-title">{activeRouteTitle}</span>
+              {activeProject && (
+                <button
+                  type="button"
+                  className="topbar-project-chip"
+                  onClick={() => navigate('projects')}
+                  title={`${tr(lang, 'dashActiveProject')}: ${activeProject.name}`}
+                >
+                  <FolderKanban size={12} aria-hidden="true" />
+                  <span>{activeProject.name}</span>
+                </button>
               )}
-            </Suspense>
+            </div>
+          </div>
+
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="topbar-cmd-btn"
+              onClick={() => setCmdOpen(true)}
+              aria-label={tr(lang, 'cmdSearch')}
+            >
+              <Search size={13} aria-hidden="true" />
+              <span className="topbar-cmd-label">{tr(lang, 'cmdSearch')}</span>
+              <kbd className="kbd-hint">Ctrl K</kbd>
+            </button>
+
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              onClick={() => setCalcOpen(true)}
+              aria-label={tr(lang, 'openCalculator')}
+              title={`${tr(lang, 'openCalculator')} (Ctrl+.)`}
+            >
+              <Calculator size={15} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              onClick={cycleTheme}
+              aria-label={`${tr(lang, 'setTheme')}: ${theme}`}
+              title={`${tr(lang, 'setTheme')}: ${theme}`}
+            >
+              <ThemeIcon size={15} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              className="topbar-chip"
+              onClick={() => setLang((l) => (l === 'en' ? 'hi' : 'en'))}
+              aria-label={tr(lang, 'toggleLanguage')}
+            >
+              <Languages size={13} aria-hidden="true" />
+              <span>{lang === 'en' ? 'हिन्दी' : 'EN'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="topbar-chip"
+              onClick={() => setSettingsOpen(true)}
+              aria-label={tr(lang, 'openSettings')}
+            >
+              <MapPin size={13} aria-hidden="true" />
+              <span className="chip-text-hide-sm">{stdBadge}</span>
+            </button>
+          </div>
+        </header>
+
+        {swUpdateAvailable && (
+          <div className="sw-update-banner" role="alert">
+            <span>{tr(lang, 'swUpdateAvailable')}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ background: '#fff', color: '#145c43', borderColor: '#fff' }}
+              onClick={applyServiceWorkerUpdate}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              {tr(lang, 'swReloadBtn')}
+            </button>
           </div>
         )}
 
-        {route === 'batwara' && (
-          <Suspense fallback={<ViewFallback lang={lang} />}>
-            <BatwaraCAD
-              lang={lang}
-              prefs={prefs}
-              savedPlots={plots}
-              incomingPlot={incomingBatwaraPlot}
-              incomingProject={incomingBatwaraProject}
-              onClearIncoming={handleClearIncomingBatwara}
-              onSaveProject={(proj) => setBatwaraProjects((p) => [proj, ...p])}
-              onAddMapToReport={handleAddMapToReport}
-              onLogHistory={(title, summary, res, area) => logHistory('batwara', title, summary, res, area)}
-              notify={notify}
-            />
-          </Suspense>
-        )}
+        <div className="estimate-bar" role="note">
+          <AlertCircle size={13} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <span>{tr(lang, 'estimateBanner')}</span>
+        </div>
 
-        {route === 'report' && (
-          <Suspense fallback={<ViewFallback lang={lang} />}>
-            <LandReportEditor
+        <main className={`app-main${isFullBleed ? ' full-bleed' : ''}`}>
+          {route === 'dashboard' && (
+            <DashboardView
               lang={lang}
               prefs={prefs}
-              report={activeReport}
-              onChangeReport={setActiveReport}
-              savedPlots={plots}
-              onSaveReport={handleSaveReport}
-              notify={notify}
-            />
-          </Suspense>
-        )}
-
-        {route === 'records' && (
-          <Suspense fallback={<ViewFallback lang={lang} />}>
-            <RecordsView
-              lang={lang}
-              activeTab={recordsTab}
-              onSelectTab={setRecordsTab}
-              prefs={prefs}
+              online={online}
+              activeProject={activeProject}
+              projects={projects}
               plots={plots}
               batwaraProjects={batwaraProjects}
               reports={reports}
-              history={history}
-              onDeletePlot={(id) => setPlots((p) => p.filter((x) => x.id !== id))}
-              onDeleteBatwara={(id) => setBatwaraProjects((p) => p.filter((x) => x.id !== id))}
-              onDeleteReport={(id) => setReports((p) => p.filter((x) => x.id !== id))}
-              onClearHistory={() => setHistory([])}
-              onOpenPlotInBatwara={handleOpenInBatwara}
+              onNavigate={navigate}
+              onCreateProject={handleCreateProjectFromDashboard}
+              onOpenProject={handleSelectActiveProject}
               onOpenBatwaraProject={handleOpenBatwaraProject}
-              onAddPlotToReport={handleAddPlotToReport}
               onOpenReport={(doc) => {
                 setActiveReport(doc);
-                setRoute('report');
+                navigate('report');
               }}
-              onRestoreBackup={handleRestoreBackup}
+              onOpenCalc={() => setCalcOpen(true)}
+            />
+          )}
+
+          {route === 'projects' && (
+            <ProjectsView
+              lang={lang}
+              projects={projects}
+              activeProjectId={activeProjectId}
+              defaultStandardId={prefs.standardId}
+              onChangeProjects={setProjects}
+              onSelectActiveProject={handleSelectActiveProject}
+              openCreateSignal={openCreateProjectSignal}
               notify={notify}
             />
-          </Suspense>
-        )}
-      </main>
+          )}
 
+          {route === 'measure' && (
+            <MeasureHubView
+              lang={lang}
+              prefs={prefs}
+              plots={plots}
+              onNavigate={navigate}
+              onOpenCalc={() => setCalcOpen(true)}
+            />
+          )}
+
+          {route === 'geometry' && (
+            <GeometryCalculator
+              lang={lang}
+              activeTool={geomTool}
+              onSelectTool={setGeomTool}
+              prefs={prefs}
+              onSavePlot={handleSavePlot}
+              onOpenInBatwara={handleOpenInBatwara}
+              onLogHistory={(title, summary, res, area) => logHistory('geometry', title, summary, res, area)}
+              notify={notify}
+            />
+          )}
+
+          {route === 'converter' && (
+            <UnitConverter
+              lang={lang}
+              prefs={prefs}
+              onChangePrefs={setPrefs}
+              onOpenSettings={() => setSettingsOpen(true)}
+              notify={notify}
+            />
+          )}
+
+          {route === 'naksha' && (
+            <Suspense fallback={<ViewFallback lang={lang} />}>
+              <NakshaStudio
+                lang={lang}
+                prefs={prefs}
+                onSavePlot={handleSavePlot}
+                onOpenInBatwara={handleOpenInBatwara}
+                onAddNakshaPlotToReport={handleAddPlotToReport}
+                onSendToSatelliteOverlay={handleSendToSatelliteOverlay}
+                onLogHistory={(title, summary, res, area) => logHistory('naksha', title, summary, res, area)}
+                notify={notify}
+              />
+            </Suspense>
+          )}
+
+          {route === 'map' && (
+            <Suspense fallback={<ViewFallback lang={lang} />}>
+              <SatelliteMap
+                lang={lang}
+                prefs={prefs}
+                preloadedOverlay={preloadedOverlay}
+                onConsumePreloadedOverlay={handleConsumePreloadedOverlay}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onSavePlot={handleSavePlot}
+                onOpenInBatwara={handleOpenInBatwara}
+                onLogHistory={(title, summary, res, area) => logHistory('map', title, summary, res, area)}
+                notify={notify}
+              />
+            </Suspense>
+          )}
+
+          {route === 'batwara' && (
+            <Suspense fallback={<ViewFallback lang={lang} />}>
+              <BatwaraCAD
+                lang={lang}
+                prefs={prefs}
+                savedPlots={plots}
+                incomingPlot={incomingBatwaraPlot}
+                incomingProject={incomingBatwaraProject}
+                onClearIncoming={handleClearIncomingBatwara}
+                onSaveProject={(proj) => {
+                  const stamped: SavedBatwaraProject = activeProjectId
+                    ? { ...proj, projectId: activeProjectId }
+                    : proj;
+                  setBatwaraProjects((p) => [stamped, ...p]);
+                }}
+                onAddMapToReport={handleAddMapToReport}
+                onLogHistory={(title, summary, res, area) => logHistory('batwara', title, summary, res, area)}
+                notify={notify}
+              />
+            </Suspense>
+          )}
+
+          {route === 'report' && (
+            <Suspense fallback={<ViewFallback lang={lang} />}>
+              <LandReportEditor
+                lang={lang}
+                prefs={prefs}
+                report={activeReport}
+                onChangeReport={setActiveReport}
+                savedPlots={plots}
+                onSaveReport={handleSaveReport}
+                notify={notify}
+              />
+            </Suspense>
+          )}
+
+          {route === 'records' && (
+            <Suspense fallback={<ViewFallback lang={lang} />}>
+              <RecordsView
+                lang={lang}
+                activeTab={recordsTab}
+                onSelectTab={setRecordsTab}
+                prefs={prefs}
+                projects={projects}
+                plots={plots}
+                batwaraProjects={batwaraProjects}
+                reports={reports}
+                history={history}
+                onDeletePlot={(id) => setPlots((p) => p.filter((x) => x.id !== id))}
+                onDeleteBatwara={(id) => setBatwaraProjects((p) => p.filter((x) => x.id !== id))}
+                onDeleteReport={(id) => setReports((p) => p.filter((x) => x.id !== id))}
+                onClearHistory={() => setHistory([])}
+                onOpenPlotInBatwara={handleOpenInBatwara}
+                onOpenBatwaraProject={handleOpenBatwaraProject}
+                onAddPlotToReport={handleAddPlotToReport}
+                onOpenReport={(doc) => {
+                  setActiveReport(doc);
+                  navigate('report');
+                }}
+                onRestoreBackup={handleRestoreBackup}
+                notify={notify}
+              />
+            </Suspense>
+          )}
+
+          {route === 'settings' && (
+            <SettingsView
+              lang={lang}
+              onChangeLang={setLang}
+              theme={theme}
+              onChangeTheme={setTheme}
+              online={online}
+              prefs={prefs}
+              onChangePrefs={setPrefs}
+              onExportBackup={handleExportBackup}
+              notify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Quick Nav */}
       <nav className="mobile-nav" aria-label="Mobile navigation">
-        {navItems.map((item) => {
+        {mobileBottomItems.map((item) => {
           const Icon = item.icon;
           return (
             <button
@@ -597,16 +964,25 @@ export default function App() {
               type="button"
               className="mobile-nav-btn"
               aria-current={route === item.id ? 'page' : undefined}
-              onClick={() => setRoute(item.id)}
+              onClick={() => navigate(item.id)}
             >
               <Icon size={17} aria-hidden="true" />
               <span>{item.label}</span>
             </button>
           );
         })}
+        <button
+          type="button"
+          className="mobile-nav-btn"
+          aria-expanded={drawerOpen}
+          onClick={() => setDrawerOpen(true)}
+        >
+          <Menu size={17} aria-hidden="true" />
+          <span>{lang === 'hi' ? 'अधिक' : 'More'}</span>
+        </button>
       </nav>
 
-      {route !== 'map' && route !== 'batwara' && (
+      {route !== 'map' && route !== 'naksha' && route !== 'batwara' && (
         <button
           type="button"
           className="calc-fab"
@@ -614,9 +990,22 @@ export default function App() {
           title={tr(lang, 'openCalculator')}
           onClick={() => setCalcOpen(true)}
         >
-          <Calculator size={22} aria-hidden="true" />
+          <Calculator size={20} aria-hidden="true" />
         </button>
       )}
+
+      <CommandPalette
+        open={cmdOpen}
+        lang={lang}
+        onClose={() => setCmdOpen(false)}
+        navCommands={cmdNavItems}
+        projects={projects}
+        onNavigate={navigate}
+        onOpenProject={handleSelectActiveProject}
+        onOpenCalc={() => setCalcOpen(true)}
+        onToggleLang={() => setLang((l) => (l === 'en' ? 'hi' : 'en'))}
+        onToggleTheme={cycleTheme}
+      />
 
       <UnitSettingsDialog
         open={settingsOpen}

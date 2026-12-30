@@ -17,12 +17,15 @@ import { formatNumber, formatSplitBreakdown } from '../data/units';
 import type {
   AppBackupPayload,
   HistoryRecord,
+  LandProject,
   RecordsTabId,
   ReportDocument,
   SavedBatwaraProject,
   SavedMapPlot,
   UnitPreferences,
 } from '../types';
+import { exportPolygonsToDxf } from '../utils/dxf';
+import { exportPlotsToGeoJson } from '../utils/geojson';
 import { shareOrDownloadFile } from '../utils/share';
 import { buildBackupPayload, downloadTextFile, parseBackupPayload } from '../utils/storage';
 
@@ -37,6 +40,7 @@ interface Props {
   activeTab: RecordsTabId;
   onSelectTab: (tab: RecordsTabId) => void;
   prefs: UnitPreferences;
+  projects?: LandProject[];
   plots: SavedMapPlot[];
   batwaraProjects: SavedBatwaraProject[];
   reports: ReportDocument[];
@@ -89,6 +93,7 @@ export function RecordsView({
   activeTab,
   onSelectTab,
   prefs,
+  projects = [],
   plots,
   batwaraProjects,
   reports,
@@ -112,13 +117,50 @@ export function RecordsView({
   const [merging, setMerging] = useState(false);
 
   const exportBackup = () => {
-    const payload = buildBackupPayload({ preferences: prefs, plots, batwaraProjects, reports, history });
+    const payload = buildBackupPayload({ preferences: prefs, projects, plots, batwaraProjects, reports, history });
     downloadTextFile(
       `zameencad_bihar_backup_${new Date().toISOString().slice(0, 10)}.zmap.json`,
       JSON.stringify(payload, null, 2),
       'application/json'
     );
     notify(tr(lang, 'recBackupOk'));
+  };
+
+  const handleExportGeoJson = () => {
+    const fc = exportPlotsToGeoJson(plots);
+    if (fc.features.length === 0) {
+      notify(tr(lang, 'geoJsonEmpty'));
+      return;
+    }
+    downloadTextFile(
+      `zameencad_plots_${new Date().toISOString().slice(0, 10)}.geojson`,
+      JSON.stringify(fc, null, 2),
+      'application/geo+json'
+    );
+    notify(tr(lang, 'geoJsonExported'));
+  };
+
+  const handleExportDxf = () => {
+    const entities = plots
+      .filter((p) => p.localPoints && p.localPoints.length >= 3)
+      .map((p) => ({
+        name: p.khesraNo || p.name,
+        layer: 'PLOTS',
+        points: p.localPoints!,
+        closed: true,
+        areaLabel: `${formatNumber(p.areaSqFt, 1)} sqft`,
+        colorIndex: 3,
+      }));
+    if (entities.length === 0) {
+      notify(tr(lang, 'batDxfEmpty'));
+      return;
+    }
+    downloadTextFile(
+      `zameencad_plots_${new Date().toISOString().slice(0, 10)}.dxf`,
+      exportPolygonsToDxf(entities, 'ft'),
+      'application/dxf'
+    );
+    notify(tr(lang, 'batDxfExported'));
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -247,6 +289,16 @@ export function RecordsView({
 
       {activeTab === 'cart' && (
         <div className="stack">
+          {plots.length > 0 && (
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-sm" onClick={handleExportGeoJson}>
+                <Download size={13} aria-hidden="true" /> {tr(lang, 'exportGeoJson')}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={handleExportDxf}>
+                <Download size={13} aria-hidden="true" /> {tr(lang, 'exportDxf')}
+              </button>
+            </div>
+          )}
           {plots.length === 0 ? (
             <div className="card" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
               {tr(lang, 'recNoPlots')}
