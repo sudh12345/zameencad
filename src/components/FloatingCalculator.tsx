@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Delete } from 'lucide-react';
+import { localizeBreakdown, tr } from '../data/i18n';
+import type { Lang } from '../data/i18n';
 import {
   BASE_AREA_UNITS,
   BIHAR_SPLIT_CHAIN,
@@ -14,12 +16,13 @@ import { AppDialog } from './AppDialog';
 
 interface Props {
   open: boolean;
+  lang: Lang;
   onClose: () => void;
   prefs: UnitPreferences;
   onLogHistory: (title: string, summary: string, result: string, areaSqFt?: number) => void;
 }
 
-export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props) {
+export function FloatingCalculator({ open, lang, onClose, prefs, onLogHistory }: Props) {
   const [mode, setMode] = useState<'simple' | 'units'>('simple');
   const [expr, setExpr] = useState('');
   const [result, setResult] = useState<string>('0');
@@ -29,6 +32,10 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
   const chainUnits = BIHAR_SPLIT_CHAIN.unitIds.map(
     (id) => activeUnits.find((u) => u.id === id) ?? BASE_AREA_UNITS[id] ?? BASE_AREA_UNITS.sqft
   );
+  const chainLabels = BIHAR_SPLIT_CHAIN.unitIds.map((id, idx) =>
+    tr(lang, id === 'katha' ? 'katha' : id) || BIHAR_SPLIT_CHAIN.labels[idx]
+  );
+
   const [unitValues, setUnitValues] = useState<Record<string, string>>({});
   const [activeFieldIdx, setActiveFieldIdx] = useState(0);
   const [unitOp, setUnitOp] = useState<'+' | '-'>('+');
@@ -47,9 +54,9 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
       const formatted = formatNumber(val, 6);
       setResult(formatted);
       setError('');
-      onLogHistory('Land Calculator', expr, formatted);
+      onLogHistory(tr(lang, 'calculatorTitle'), expr, formatted);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid expression');
+      setError(err instanceof Error ? err.message : tr(lang, 'geomInvalidInputs'));
     }
   };
 
@@ -93,16 +100,16 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
   const stdBadge = getActiveStandardBadge(prefs);
 
   return (
-    <AppDialog open={open} onClose={onClose} title="Bihar Land Calculator">
+    <AppDialog open={open} onClose={onClose} title={tr(lang, 'calculatorTitle')}>
       <div className="row-between" style={{ marginBottom: 14 }}>
-        <div className="segmented" role="group" aria-label="Calculator mode">
+        <div className="segmented" role="group" aria-label={tr(lang, 'calculatorTitle')}>
           <button
             type="button"
             className="seg-btn"
             aria-pressed={mode === 'simple'}
             onClick={() => setMode('simple')}
           >
-            Simple
+            {tr(lang, 'simple')}
           </button>
           <button
             type="button"
@@ -110,10 +117,10 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
             aria-pressed={mode === 'units'}
             onClick={() => setMode('units')}
           >
-            Units ({stdBadge})
+            {tr(lang, 'units')} ({stdBadge})
           </button>
         </div>
-        <span className="badge">{BIHAR_SPLIT_CHAIN.labels.join(' · ')}</span>
+        <span className="badge">{chainLabels.join(' · ')}</span>
       </div>
 
       {mode === 'simple' ? (
@@ -124,7 +131,7 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
               className="calc-expr"
               style={{ width: '100%', border: 0, background: 'transparent', textAlign: 'right', outline: 'none' }}
               value={expr}
-              placeholder="e.g. (82.5 × 33) + √1600"
+              placeholder={tr(lang, 'calcExprPh')}
               onChange={(e) => setExpr(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') evaluateSimple();
@@ -163,7 +170,7 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
               style={{ gridColumn: 'span 2', minBlockSize: 38, fontSize: '0.82rem' }}
               onClick={() => setExpr(result === '0' ? '' : result.replaceAll(',', ''))}
             >
-              Use Result
+              {tr(lang, 'calcUseResult')}
             </button>
           </div>
         </div>
@@ -184,7 +191,7 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
                 }}
               >
                 <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)', display: 'block' }}>
-                  {BIHAR_SPLIT_CHAIN.labels[idx]}
+                  {chainLabels[idx]}
                 </span>
                 <span className="mono" style={{ fontSize: '1.08rem', fontWeight: 700 }}>
                   {unitValues[u.id] || '0'}
@@ -196,14 +203,14 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
           <div className="calc-display" style={{ marginBottom: 4 }}>
             {savedAccumulatorSqFt !== null && (
               <div className="calc-expr">
-                Mem: {formatSplitBreakdown(savedAccumulatorSqFt, prefs)} {unitOp}
+                {tr(lang, 'calcMem')}: {localizeBreakdown(formatSplitBreakdown(savedAccumulatorSqFt, prefs), lang)} {unitOp}
               </div>
             )}
             <div className="calc-res" style={{ fontSize: '1.12rem' }}>
-              {formatSplitBreakdown(totalUnitsSqFt, prefs)}
+              {localizeBreakdown(formatSplitBreakdown(totalUnitsSqFt, prefs), lang)}
             </div>
             <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              = {formatNumber(totalUnitsSqFt, 2)} Sq.ft · {formatNumber(totalUnitsSqFt / 435.6, 4)} Dismil
+              = {formatNumber(totalUnitsSqFt, 2)} {tr(lang, 'sqft')} · {formatNumber(totalUnitsSqFt / 435.6, 4)} {tr(lang, 'dismil')}
             </div>
           </div>
 
@@ -226,7 +233,7 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
             <button type="button" className="calc-key op" onClick={() => commitAccumulator('+')}>+</button>
 
             {['7', '8', '9'].map((d) => <button key={d} type="button" className="calc-key" onClick={() => appendUnitDigit(d)}>{d}</button>)}
-            <button type="button" className="calc-key op" onClick={cycleField} style={{ fontSize: '0.85rem' }}>Tab</button>
+            <button type="button" className="calc-key op" onClick={cycleField} style={{ fontSize: '0.85rem' }}>{tr(lang, 'calcTab')}</button>
 
             {['4', '5', '6'].map((d) => <button key={d} type="button" className="calc-key" onClick={() => appendUnitDigit(d)}>{d}</button>)}
             <button
@@ -235,7 +242,7 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
               style={{ gridRow: 'span 3' }}
               onClick={() => {
                 const res = formatSplitBreakdown(totalUnitsSqFt, prefs);
-                onLogHistory('Unit Calculator', `${stdBadge} chained entry`, res, totalUnitsSqFt);
+                onLogHistory(tr(lang, 'units'), `${stdBadge}`, res, totalUnitsSqFt);
                 setSavedAccumulatorSqFt(totalUnitsSqFt);
                 setUnitValues({});
               }}

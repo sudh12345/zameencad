@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { areaUnitLabel, lengthUnitLabel, tr } from '../data/i18n';
+import type { Lang } from '../data/i18n';
 import {
   BASE_AREA_UNITS,
   BASE_LENGTH_UNITS,
@@ -16,13 +18,14 @@ import { AppDialog } from './AppDialog';
 
 interface Props {
   open: boolean;
+  lang: Lang;
   onClose: () => void;
   prefs: UnitPreferences;
   onChange: (next: UnitPreferences) => void;
   notify: (msg: string) => void;
 }
 
-export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: Props) {
+export function UnitSettingsDialog({ open, lang, onClose, prefs, onChange, notify }: Props) {
   const popularStandards = BIHAR_UNIT_STANDARDS.filter((s) => s.group === 'popular');
   const ladderStandards = BIHAR_UNIT_STANDARDS.filter((s) => s.group === 'ladder');
   const activeAreaUnits = getActiveAreaUnits(prefs);
@@ -40,7 +43,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
   const toggleAreaUnit = (id: string) => {
     const exists = prefs.selectedAreaUnitIds.includes(id);
     if (exists && prefs.selectedAreaUnitIds.length === 1) {
-      notify('Keep at least one area unit selected.');
+      notify(tr(lang, 'setKeepOneArea'));
       return;
     }
     const next = exists
@@ -53,7 +56,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
     const n = lenName.trim();
     const v = Number(lenVal);
     if (!n || !Number.isFinite(v) || v <= 0) {
-      notify('Enter a valid custom measuring unit name and positive value.');
+      notify(tr(lang, 'geomInvalidInputs'));
       return;
     }
     const baseFactor = BASE_LENGTH_UNITS[lenBase]?.factorToFt ?? 1;
@@ -72,14 +75,14 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
     });
     setLenName('');
     setLenVal('');
-    notify(`Added custom measuring unit "${n}".`);
+    notify(`+ ${n}`);
   };
 
   const addCustomArea = () => {
     const n = areaName.trim();
     const v = Number(areaVal);
     if (!n || !Number.isFinite(v) || v <= 0) {
-      notify('Enter a valid custom area unit name and positive value.');
+      notify(tr(lang, 'geomInvalidInputs'));
       return;
     }
     const baseFactor =
@@ -103,25 +106,25 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
     });
     setAreaName('');
     setAreaVal('');
-    notify(`Added custom area unit "${n}".`);
+    notify(`+ ${n}`);
   };
 
   return (
     <AppDialog
       open={open}
       onClose={onClose}
-      title="Bihar Standard & Units"
+      title={tr(lang, 'selectLocationUnit')}
       wide
       footer={
         <button type="button" className="btn btn-primary" onClick={onClose}>
-          Done
+          {tr(lang, 'done')}
         </button>
       }
     >
       <div className="stack" style={{ gap: 16 }}>
         <div className="grid-2">
           <div className="field">
-            <label htmlFor="pref-bihar-std">Bihar District / Laggi Standard</label>
+            <label htmlFor="pref-bihar-std">{tr(lang, 'setDistrictLabel')}</label>
             <select
               id="pref-bihar-std"
               className="select"
@@ -135,14 +138,14 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
                 })
               }
             >
-              <optgroup label="Popular District / Belt Standards">
+              <optgroup label={tr(lang, 'convPopularGroup')}>
                 {popularStandards.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.label} — {s.regionHint}
                   </option>
                 ))}
               </optgroup>
-              <optgroup label="Exact Laggi Formula Ladder — (hath × 1.5)² × 20">
+              <optgroup label={`${tr(lang, 'convLadderGroup')} — (hath × 1.5)² × 20`}>
                 {ladderStandards.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.label}
@@ -152,7 +155,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
             </select>
           </div>
           <div className="field">
-            <label htmlFor="pref-measure-unit">Default Measuring Unit</label>
+            <label htmlFor="pref-measure-unit">{tr(lang, 'setDefaultMeasure')}</label>
             <select
               id="pref-measure-unit"
               className="select"
@@ -161,7 +164,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
             >
               {activeLengthUnits.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.label}
+                  {lengthUnitLabel(u.id, lang, u.label)}
                 </option>
               ))}
             </select>
@@ -171,7 +174,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
         <div className="grid-2">
           <div className="field">
             <label htmlFor="pref-custom-laggi">
-              Custom Laggi in Hath ({EXACT_CONSTANTS.MIN_LAGGI_HATH}–{EXACT_CONSTANTS.MAX_LAGGI_HATH})
+              {tr(lang, 'setCustomLaggi')} ({EXACT_CONSTANTS.MIN_LAGGI_HATH}–{EXACT_CONSTANTS.MAX_LAGGI_HATH})
             </label>
             <input
               id="pref-custom-laggi"
@@ -180,7 +183,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
               step="0.25"
               min={EXACT_CONSTANTS.MIN_LAGGI_HATH}
               max={EXACT_CONSTANTS.MAX_LAGGI_HATH}
-              placeholder={`e.g. 5.75 (active ${formatNumber(factors.laggiHath, 2)}H)`}
+              placeholder={`5.75 (${formatNumber(factors.laggiHath, 2)}H)`}
               value={prefs.customLaggiHath ?? ''}
               onChange={(e) => {
                 const raw = e.target.value.trim();
@@ -196,7 +199,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
 
           <div className="field">
             <label htmlFor="pref-custom-kattha">
-              Custom Kattha in sq.ft ({EXACT_CONSTANTS.MIN_KATTHA_SQFT}–{EXACT_CONSTANTS.MAX_KATTHA_SQFT.toLocaleString('en-IN')})
+              {tr(lang, 'setCustomKattha')} ({EXACT_CONSTANTS.MIN_KATTHA_SQFT}–{EXACT_CONSTANTS.MAX_KATTHA_SQFT.toLocaleString('en-IN')})
             </label>
             <input
               id="pref-custom-kattha"
@@ -205,7 +208,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
               step="1"
               min={EXACT_CONSTANTS.MIN_KATTHA_SQFT}
               max={EXACT_CONSTANTS.MAX_KATTHA_SQFT}
-              placeholder={`e.g. 1760 (active ${formatNumber(factors.kattha, 2)})`}
+              placeholder={`1760 (${formatNumber(factors.kattha, 2)})`}
               value={prefs.customKatthaSqFt ?? ''}
               onChange={(e) => {
                 const raw = e.target.value.trim();
@@ -233,20 +236,20 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
           }}
         >
           <div>
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>1 Bigha</span>
-            <strong className="mono">{formatNumber(factors.bigha, 2)} sq.ft</strong>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>{tr(lang, 'setOneBigha')}</span>
+            <strong className="mono">{formatNumber(factors.bigha, 2)} {tr(lang, 'sqft')}</strong>
           </div>
           <div>
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>1 Kattha</span>
-            <strong className="mono">{formatNumber(factors.kattha, 2)} sq.ft</strong>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>{tr(lang, 'setOneKattha')}</span>
+            <strong className="mono">{formatNumber(factors.kattha, 2)} {tr(lang, 'sqft')}</strong>
           </div>
           <div>
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>1 Kattha in Dismil</span>
-            <strong className="mono">{formatNumber(factors.kattha / EXACT_CONSTANTS.SQFT_PER_DECIMAL, 4)} Dismil</strong>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>{tr(lang, 'setOneKatthaDismil')}</span>
+            <strong className="mono">{formatNumber(factors.kattha / EXACT_CONSTANTS.SQFT_PER_DECIMAL, 4)} {tr(lang, 'dismil')}</strong>
           </div>
           <div>
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>1 Dhur ({formatNumber(factors.laggiFt, 2)} ft²)</span>
-            <strong className="mono">{formatNumber(factors.dhur, 2)} sq.ft</strong>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>{tr(lang, 'setOneDhur')} ({formatNumber(factors.laggiFt, 2)} ft²)</span>
+            <strong className="mono">{formatNumber(factors.dhur, 2)} {tr(lang, 'sqft')}</strong>
           </div>
         </div>
 
@@ -260,13 +263,13 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
           }}
         >
           <div>
-            <strong style={{ fontSize: '0.9rem', display: 'block' }}>Split connected units (Display Mode)</strong>
+            <strong style={{ fontSize: '0.9rem', display: 'block' }}>{tr(lang, 'setSplitTitle')}</strong>
             <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              Show chained result as Bigha → Kattha → Dhur → Dhurki with exact carry-over rounding
+              {tr(lang, 'setSplitDesc')}
             </span>
           </div>
           <label className="row" style={{ cursor: 'pointer' }}>
-            <span className="sr-only">Enable split connected units</span>
+            <span className="sr-only">{tr(lang, 'setSplitTitle')}</span>
             <input
               type="checkbox"
               className="switch-input"
@@ -279,7 +282,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
 
         <div>
           <span className="field-label" style={{ display: 'block', marginBottom: 8 }}>
-            Output Area Units (multiple allowed)
+            {tr(lang, 'setOutputUnits')}
           </span>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(185px, 1fr))', gap: 8 }}>
             {activeAreaUnits.map((u) => {
@@ -300,13 +303,13 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
                     cursor: 'pointer',
                   }}
                 >
-                  <span style={{ minWidth: 0 }}>{u.label}</span>
+                  <span style={{ minWidth: 0 }}>{areaUnitLabel(u.id, lang, u.label)}</span>
                   <span className="row" style={{ gap: 6, flexShrink: 0, flexWrap: 'nowrap' }}>
                     {u.isCustom && (
                       <button
                         type="button"
                         className="btn btn-icon btn-sm"
-                        aria-label={`Remove ${u.label}`}
+                        aria-label={`${tr(lang, 'remove')} ${u.label}`}
                         onClick={(e) => {
                           e.preventDefault();
                           onChange({
@@ -334,12 +337,12 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
 
         <div className="grid-2">
           <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
-            <strong style={{ fontSize: '0.86rem', display: 'block', marginBottom: 8 }}>Create Custom Measuring Unit</strong>
+            <strong style={{ fontSize: '0.86rem', display: 'block', marginBottom: 8 }}>{tr(lang, 'setCreateLen')}</strong>
             <div className="stack" style={{ gap: 8 }}>
-              <input className="input" aria-label="Custom measuring unit name" placeholder="Unit Name (e.g. Bam)" value={lenName} onChange={(e) => setLenName(e.target.value)} />
+              <input className="input" aria-label={tr(lang, 'setUnitNamePh')} placeholder={tr(lang, 'setUnitNamePh')} value={lenName} onChange={(e) => setLenName(e.target.value)} />
               <div className="grid-2" style={{ gap: 8 }}>
-                <input className="input mono" aria-label="Custom measuring unit value" type="number" step="any" placeholder="Value" value={lenVal} onChange={(e) => setLenVal(e.target.value)} />
-                <select className="select" aria-label="Custom measuring base unit" value={lenBase} onChange={(e) => setLenBase(e.target.value)}>
+                <input className="input mono" aria-label={tr(lang, 'setValuePh')} type="number" step="any" placeholder={tr(lang, 'setValuePh')} value={lenVal} onChange={(e) => setLenVal(e.target.value)} />
+                <select className="select" aria-label="Base unit" value={lenBase} onChange={(e) => setLenBase(e.target.value)}>
                   <option value="ft">ft</option>
                   <option value="m">m</option>
                   <option value="yard">yard</option>
@@ -348,18 +351,18 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
                 </select>
               </div>
               <button type="button" className="btn btn-sm" onClick={addCustomLength}>
-                <Plus size={14} aria-hidden="true" /> Add Measuring Unit
+                <Plus size={14} aria-hidden="true" /> {tr(lang, 'setAddLenBtn')}
               </button>
             </div>
           </div>
 
           <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
-            <strong style={{ fontSize: '0.86rem', display: 'block', marginBottom: 8 }}>Create Custom Area Unit</strong>
+            <strong style={{ fontSize: '0.86rem', display: 'block', marginBottom: 8 }}>{tr(lang, 'setCreateArea')}</strong>
             <div className="stack" style={{ gap: 8 }}>
-              <input className="input" aria-label="Custom area unit name" placeholder="Unit Name (e.g. Local Dhur)" value={areaName} onChange={(e) => setAreaName(e.target.value)} />
+              <input className="input" aria-label={tr(lang, 'setUnitNamePh')} placeholder={tr(lang, 'setUnitNamePh')} value={areaName} onChange={(e) => setAreaName(e.target.value)} />
               <div className="grid-2" style={{ gap: 8 }}>
-                <input className="input mono" aria-label="Custom area unit value" type="number" step="any" placeholder="Value" value={areaVal} onChange={(e) => setAreaVal(e.target.value)} />
-                <select className="select" aria-label="Custom area base unit" value={areaBase} onChange={(e) => setAreaBase(e.target.value)}>
+                <input className="input mono" aria-label={tr(lang, 'setValuePh')} type="number" step="any" placeholder={tr(lang, 'setValuePh')} value={areaVal} onChange={(e) => setAreaVal(e.target.value)} />
+                <select className="select" aria-label="Base unit" value={areaBase} onChange={(e) => setAreaBase(e.target.value)}>
                   <option value="sqft">Sq.ft</option>
                   <option value="sqm">Sq.Mtr</option>
                   <option value="sqyd">Sq.Yd</option>
@@ -367,7 +370,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
                 </select>
               </div>
               <button type="button" className="btn btn-sm" onClick={addCustomArea}>
-                <Plus size={14} aria-hidden="true" /> Add Area Unit
+                <Plus size={14} aria-hidden="true" /> {tr(lang, 'setAddAreaBtn')}
               </button>
             </div>
           </div>

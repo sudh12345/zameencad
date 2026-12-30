@@ -7,9 +7,12 @@ import {
   FileImage,
   FileText,
   GitBranch,
+  Share2,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { localizeBreakdown, tr } from '../data/i18n';
+import type { Lang } from '../data/i18n';
 import { formatNumber, formatSplitBreakdown } from '../data/units';
 import type {
   AppBackupPayload,
@@ -20,6 +23,7 @@ import type {
   SavedMapPlot,
   UnitPreferences,
 } from '../types';
+import { shareOrDownloadFile } from '../utils/share';
 import { buildBackupPayload, downloadTextFile, parseBackupPayload } from '../utils/storage';
 
 interface ImgItem {
@@ -29,6 +33,7 @@ interface ImgItem {
 }
 
 interface Props {
+  lang: Lang;
   activeTab: RecordsTabId;
   onSelectTab: (tab: RecordsTabId) => void;
   prefs: UnitPreferences;
@@ -63,7 +68,6 @@ async function normalizeImageForPdf(dataUrl: string): Promise<{ url: string; for
     return { url: dataUrl, format: 'JPEG', width: imgEl.width, height: imgEl.height };
   }
 
-  // Convert WebP / GIF / BMP / etc. to JPEG via offscreen canvas for jsPDF compatibility
   const canvas = document.createElement('canvas');
   canvas.width = imgEl.naturalWidth || imgEl.width;
   canvas.height = imgEl.naturalHeight || imgEl.height;
@@ -81,6 +85,7 @@ async function normalizeImageForPdf(dataUrl: string): Promise<{ url: string; for
 }
 
 export function RecordsView({
+  lang,
   activeTab,
   onSelectTab,
   prefs,
@@ -113,7 +118,7 @@ export function RecordsView({
       JSON.stringify(payload, null, 2),
       'application/json'
     );
-    notify('Exported portable .zmap.json backup.');
+    notify(tr(lang, 'recBackupOk'));
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -123,13 +128,13 @@ export function RecordsView({
     reader.onload = () => {
       const parsed = typeof reader.result === 'string' ? parseBackupPayload(reader.result) : null;
       if (!parsed) {
-        notify('Invalid or corrupted .zmap.json backup file.');
+        notify(tr(lang, 'recBackupErr'));
         return;
       }
       onRestoreBackup(parsed);
-      notify(`Restored backup (${parsed.plots.length} plots, ${parsed.batwaraProjects.length} batwara, ${parsed.reports.length} reports).`);
+      notify(`${tr(lang, 'recRestoredOk')} (${parsed.plots.length} / ${parsed.batwaraProjects.length} / ${parsed.reports.length})`);
     };
-    reader.onerror = () => notify('Could not read the selected backup file.');
+    reader.onerror = () => notify(tr(lang, 'recBackupReadErr'));
     reader.readAsText(file);
     e.target.value = '';
   };
@@ -146,33 +151,52 @@ export function RecordsView({
           ]);
         }
       };
-      reader.onerror = () => notify(`Could not read image "${file.name}".`);
+      reader.onerror = () => notify(`"${file.name}"`);
       reader.readAsDataURL(file);
     });
     e.target.value = '';
   };
 
-  const generateImagesPdf = async () => {
+  const buildMergedPdfBlob = async (): Promise<{ blob: Blob; filename: string }> => {
+    const pdf = new jsPDF({ orientation: pdfOrientation, unit: 'mm', format: 'a4' });
+    const pw = pdf.internal.pageSize.getWidth();
+    const ph = pdf.internal.pageSize.getHeight();
+    const margin = 10;
+
+    for (let i = 0; i < images.length; i++) {
+      if (i > 0) pdf.addPage();
+      const normalized = await normalizeImageForPdf(images[i].dataUrl);
+      const ratio = Math.min((pw - margin * 2) / normalized.width, (ph - margin * 2) / normalized.height);
+      const iw = normalized.width * ratio;
+      const ih = normalized.height * ratio;
+      pdf.addImage(normalized.url, normalized.format, (pw - iw) / 2, (ph - ih) / 2, iw, ih);
+    }
+    const filename = `${pdfName.replaceAll(/\s+/g, '_') || 'documents'}.pdf`;
+    return { blob: pdf.output('blob'), filename };
+  };
+
+  const generateImagesPdf = async (mode: 'download' | 'share') => {
     if (images.length === 0) return;
     setMerging(true);
     try {
-      const pdf = new jsPDF({ orientation: pdfOrientation, unit: 'mm', format: 'a4' });
-      const pw = pdf.internal.pageSize.getWidth();
-      const ph = pdf.internal.pageSize.getHeight();
-      const margin = 10;
-
-      for (let i = 0; i < images.length; i++) {
-        if (i > 0) pdf.addPage();
-        const normalized = await normalizeImageForPdf(images[i].dataUrl);
-        const ratio = Math.min((pw - margin * 2) / normalized.width, (ph - margin * 2) / normalized.height);
-        const iw = normalized.width * ratio;
-        const ih = normalized.height * ratio;
-        pdf.addImage(normalized.url, normalized.format, (pw - iw) / 2, (ph - ih) / 2, iw, ih);
+      const { blob, filename } = await buildMergedPdfBlob();
+      if (mode === 'share') {
+        const outcome = await shareOrDownloadFile(blob, filename, pdfName || 'ZameenCAD PDF');
+        if (outcome === 'shared') notify(tr(lang, 'sharedOk'));
+        else if (outcome === 'downloaded') notify(tr(lang, 'downloadedOk'));
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        notify(`PDF (${images.length})`);
       }
-      pdf.save(`${pdfName.replaceAll(/\s+/g, '_') || 'documents'}.pdf`);
-      notify(`Created PDF with ${images.length} page(s).`);
     } catch (err) {
-      notify(err instanceof Error ? `PDF error: ${err.message}` : 'Failed to generate PDF from images.');
+      notify(err instanceof Error ? `PDF error: ${err.message}` : tr(lang, 'repPdfErr'));
     } finally {
       setMerging(false);
     }
@@ -182,27 +206,31 @@ export function RecordsView({
     <div>
       <div className="page-header">
         <div>
-          <h1>Records &amp; Utilities</h1>
-          <p>Offline local storage — export or restore portable <code>.zmap.json</code> backups anytime.</p>
+          <h1>{tr(lang, 'recTitle')}</h1>
+          <p>
+            {tr(lang, 'recSubtitlePrefix')}
+            <code>.zmap.json</code>
+            {tr(lang, 'recSubtitleSuffix')}
+          </p>
         </div>
         <div className="row">
           <button type="button" className="btn btn-sm" onClick={exportBackup}>
-            <Download size={14} aria-hidden="true" /> Export .zmap.json
+            <Download size={14} aria-hidden="true" /> {tr(lang, 'recExportBackup')}
           </button>
           <button type="button" className="btn btn-sm" onClick={() => importRef.current?.click()}>
-            <Upload size={14} aria-hidden="true" /> Import Backup
+            <Upload size={14} aria-hidden="true" /> {tr(lang, 'recImportBackup')}
           </button>
           <input ref={importRef} type="file" accept=".json" hidden onChange={handleImportBackup} />
         </div>
       </div>
 
-      <div className="tablist" role="tablist" aria-label="Records sections">
+      <div className="tablist" role="tablist" aria-label={tr(lang, 'recTitle')}>
         {([
-          ['cart', `Map Cart (${plots.length})`],
-          ['batwara', `Batwara Projects (${batwaraProjects.length})`],
-          ['files', `My Reports (${reports.length})`],
-          ['img2pdf', 'Image to PDF'],
-          ['history', `History (${history.length})`],
+          ['cart', `${tr(lang, 'recTabCart')} (${plots.length})`],
+          ['batwara', `${tr(lang, 'recTabBatwara')} (${batwaraProjects.length})`],
+          ['files', `${tr(lang, 'recTabFiles')} (${reports.length})`],
+          ['img2pdf', tr(lang, 'recTabImg2Pdf')],
+          ['history', `${tr(lang, 'recTabHistory')} (${history.length})`],
         ] as Array<[RecordsTabId, string]>).map(([id, label]) => (
           <button
             key={id}
@@ -221,7 +249,7 @@ export function RecordsView({
         <div className="stack">
           {plots.length === 0 ? (
             <div className="card" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
-              No saved plots yet. Save a measurement from the Satellite Map or Geometry Calculators.
+              {tr(lang, 'recNoPlots')}
             </div>
           ) : (
             plots.map((p) => (
@@ -229,23 +257,23 @@ export function RecordsView({
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '0.96rem' }}>{p.name}</div>
                   <div className="mono" style={{ fontSize: '0.84rem', color: 'var(--brand-primary)', marginTop: 2 }}>
-                    {formatSplitBreakdown(p.areaSqFt, prefs)} · {formatNumber(p.areaSqFt, 2)} Sq.ft
+                    {localizeBreakdown(formatSplitBreakdown(p.areaSqFt, prefs), lang)} · {formatNumber(p.areaSqFt, 2)} {tr(lang, 'sqft')}
                   </div>
                   <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 3 }}>
-                    Source: {p.source}
-                    {p.khataNo ? ` · Khata ${p.khataNo}` : ''}
-                    {p.khesraNo ? ` · Khesra ${p.khesraNo}` : ''}
+                    {tr(lang, 'source')}: {p.source}
+                    {p.khataNo ? ` · ${tr(lang, 'khataNo')} ${p.khataNo}` : ''}
+                    {p.khesraNo ? ` · ${tr(lang, 'plotNo')} ${p.khesraNo}` : ''}
                     {p.mauza ? ` · ${p.mauza}` : ''}
                   </div>
                 </div>
                 <div className="row">
                   <button type="button" className="btn btn-sm" onClick={() => onOpenPlotInBatwara(p)}>
-                    <GitBranch size={13} aria-hidden="true" /> Batwara
+                    <GitBranch size={13} aria-hidden="true" /> {tr(lang, 'navBatwara')}
                   </button>
                   <button type="button" className="btn btn-sm btn-primary" onClick={() => onAddPlotToReport(p)}>
-                    <FileText size={13} aria-hidden="true" /> Report
+                    <FileText size={13} aria-hidden="true" /> {tr(lang, 'navReport')}
                   </button>
-                  <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={`Delete ${p.name}`} onClick={() => onDeletePlot(p.id)}>
+                  <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={`${tr(lang, 'delete')} ${p.name}`} onClick={() => onDeletePlot(p.id)}>
                     <Trash2 size={14} />
                   </button>
                 </div>
@@ -259,7 +287,7 @@ export function RecordsView({
         <div className="stack">
           {batwaraProjects.length === 0 ? (
             <div className="card" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
-              No saved Batwara projects yet.
+              {tr(lang, 'recNoBatwara')}
             </div>
           ) : (
             batwaraProjects.map((b) => (
@@ -267,17 +295,17 @@ export function RecordsView({
                 <div>
                   <div style={{ fontWeight: 700 }}>{b.name}</div>
                   <div className="mono" style={{ fontSize: '0.83rem', color: 'var(--brand-primary)', marginTop: 2 }}>
-                    {b.shares.length} shares · {b.angleDeg}° cut · {formatSplitBreakdown(b.totalAreaSqFt, prefs)}
+                    {b.shares.length} · {b.angleDeg}° · {localizeBreakdown(formatSplitBreakdown(b.totalAreaSqFt, prefs), lang)}
                   </div>
                   <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                    Mode: {b.mode} · Road: {b.roadWidthFt} ft · {new Date(b.createdAt).toLocaleString()}
+                    {b.mode} · {tr(lang, 'batPassage')}: {b.roadWidthFt} ft · {new Date(b.createdAt).toLocaleString()}
                   </div>
                 </div>
                 <div className="row">
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenBatwaraProject(b)}>
-                    <GitBranch size={13} aria-hidden="true" /> Open in Batwara CAD
+                    <GitBranch size={13} aria-hidden="true" /> {tr(lang, 'openInBatwara')}
                   </button>
-                  <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={`Delete ${b.name}`} onClick={() => onDeleteBatwara(b.id)}>
+                  <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={`${tr(lang, 'delete')} ${b.name}`} onClick={() => onDeleteBatwara(b.id)}>
                     <Trash2 size={14} />
                   </button>
                 </div>
@@ -291,7 +319,7 @@ export function RecordsView({
         <div className="stack">
           {reports.length === 0 ? (
             <div className="card" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
-              No saved Land Reports yet. Click Save in the Land Report Editor to keep snapshots here.
+              {tr(lang, 'recNoReports')}
             </div>
           ) : (
             reports.map((r) => (
@@ -299,14 +327,14 @@ export function RecordsView({
                 <div>
                   <div style={{ fontWeight: 700 }}>{r.title}</div>
                   <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    {r.mouza || 'Untitled Mouza'} · {r.entries.length} table rows · {r.maps.length} maps · Updated {new Date(r.updatedAt).toLocaleDateString()}
+                    {r.mouza || '—'} · {r.entries.length} · {r.maps.length} · {new Date(r.updatedAt).toLocaleDateString()}
                   </div>
                 </div>
                 <div className="row">
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenReport(r)}>
-                    Open in Editor
+                    {tr(lang, 'recOpenEditor')}
                   </button>
-                  <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={`Delete ${r.title}`} onClick={() => onDeleteReport(r.id)}>
+                  <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={`${tr(lang, 'delete')} ${r.title}`} onClick={() => onDeleteReport(r.id)}>
                     <Trash2 size={14} />
                   </button>
                 </div>
@@ -321,23 +349,28 @@ export function RecordsView({
           <div className="row-between">
             <div className="row">
               <button type="button" className="btn btn-primary" onClick={() => imgRef.current?.click()}>
-                <FileImage size={16} aria-hidden="true" /> Select Images (JPG / PNG / WebP)
+                <FileImage size={16} aria-hidden="true" /> {tr(lang, 'recSelectImages')}
               </button>
               <input ref={imgRef} type="file" accept="image/*" multiple hidden onChange={handleAddImages} />
               <input className="input" style={{ width: 210 }} value={pdfName} onChange={(e) => setPdfName(e.target.value)} aria-label="PDF file name" />
               <select aria-label="PDF page orientation" className="select" style={{ width: 'auto' }} value={pdfOrientation} onChange={(e) => setPdfOrientation(e.target.value as 'portrait' | 'landscape')}>
-                <option value="portrait">A4 Portrait</option>
-                <option value="landscape">A4 Landscape</option>
+                <option value="portrait">A4 {tr(lang, 'repPortrait')}</option>
+                <option value="landscape">A4 {tr(lang, 'repLandscape')}</option>
               </select>
             </div>
-            <button type="button" className="btn btn-terra" disabled={images.length === 0 || merging} onClick={generateImagesPdf}>
-              <Download size={15} aria-hidden="true" /> {merging ? 'Building PDF…' : 'Merge & Download PDF'}
-            </button>
+            <div className="row" style={{ gap: 8 }}>
+              <button type="button" className="btn btn-terra" disabled={images.length === 0 || merging} onClick={() => generateImagesPdf('download')}>
+                <Download size={15} aria-hidden="true" /> {merging ? tr(lang, 'recBuildingPdf') : tr(lang, 'recMergeDownloadPdf')}
+              </button>
+              <button type="button" className="btn" disabled={images.length === 0 || merging} onClick={() => generateImagesPdf('share')}>
+                <Share2 size={15} aria-hidden="true" /> {tr(lang, 'share')}
+              </button>
+            </div>
           </div>
 
           {images.length === 0 ? (
             <div style={{ padding: 30, textAlign: 'center', border: '1.5px dashed var(--border-strong)', borderRadius: 10, color: 'var(--text-secondary)' }}>
-              Add scanned Khatiyan, map photos, or deeds (JPG, PNG, or WebP) to combine into one A4 PDF completely offline.
+              {tr(lang, 'recPdfEmpty')}
             </div>
           ) : (
             <div className="stack" style={{ gap: 8 }}>
@@ -346,7 +379,7 @@ export function RecordsView({
                   <div className="row">
                     <img src={im.dataUrl} alt={im.name} style={{ width: 52, height: 52, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--border-strong)' }} />
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: '0.86rem' }}>Page {idx + 1}: {im.name}</div>
+                      <div style={{ fontWeight: 600, fontSize: '0.86rem' }}>{tr(lang, 'recPage')} {idx + 1}: {im.name}</div>
                     </div>
                   </div>
                   <div className="row" style={{ gap: 4 }}>
@@ -376,7 +409,7 @@ export function RecordsView({
                     >
                       <ArrowDown size={13} />
                     </button>
-                    <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label="Remove image" onClick={() => setImages((p) => p.filter((x) => x.id !== im.id))}>
+                    <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={tr(lang, 'remove')} onClick={() => setImages((p) => p.filter((x) => x.id !== im.id))}>
                       <Trash2 size={13} />
                     </button>
                   </div>
@@ -391,27 +424,27 @@ export function RecordsView({
         <div className="stack">
           <div className="row-between">
             <span style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-              Recent calculations across Geometry, Calculator, Satellite Map, and Batwara CAD.
+              {tr(lang, 'recHistoryDesc')}
             </span>
             {history.length > 0 && (
               <button type="button" className="btn btn-danger btn-sm" onClick={onClearHistory}>
-                Clear History
+                {tr(lang, 'recClearHistory')}
               </button>
             )}
           </div>
           {history.length === 0 ? (
             <div className="card" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
-              History is empty.
+              {tr(lang, 'recHistoryEmpty')}
             </div>
           ) : (
-            <div className="table-wrapper" role="region" tabIndex={0} aria-label="Calculation history table">
+            <div className="table-wrapper" role="region" tabIndex={0} aria-label={tr(lang, 'recTabHistory')}>
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Time</th>
-                    <th>Tool</th>
-                    <th>Details</th>
-                    <th>Result</th>
+                    <th>{tr(lang, 'time')}</th>
+                    <th>{tr(lang, 'tool')}</th>
+                    <th>{tr(lang, 'details')}</th>
+                    <th>{tr(lang, 'result')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -420,7 +453,7 @@ export function RecordsView({
                       <td style={{ whiteSpace: 'nowrap', fontSize: '0.8rem' }}>{new Date(h.createdAt).toLocaleString()}</td>
                       <th>{h.title}</th>
                       <td>{h.inputsSummary}</td>
-                      <td className="mono" style={{ fontWeight: 600, color: 'var(--brand-primary)' }}>{h.primaryResult}</td>
+                      <td className="mono" style={{ fontWeight: 600, color: 'var(--brand-primary)' }}>{localizeBreakdown(h.primaryResult, lang)}</td>
                     </tr>
                   ))}
                 </tbody>

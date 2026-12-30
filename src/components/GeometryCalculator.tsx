@@ -1,6 +1,14 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, GitBranch, Plus, Save, Trash2 } from 'lucide-react';
 import {
+  areaUnitLabel,
+  lengthUnitLabel,
+  lengthUnitShort,
+  localizeBreakdown,
+  tr,
+} from '../data/i18n';
+import type { Lang } from '../data/i18n';
+import {
   formatNumber,
   formatSplitBreakdown,
   getActiveAreaUnits,
@@ -32,6 +40,7 @@ interface ShapeRow {
 }
 
 interface Props {
+  lang: Lang;
   activeTool: GeometryToolId;
   onSelectTool: (tool: GeometryToolId) => void;
   prefs: UnitPreferences;
@@ -41,13 +50,13 @@ interface Props {
   notify: (msg: string) => void;
 }
 
-const TOOL_META: Array<{ id: GeometryToolId; label: string; desc: string }> = [
-  { id: 'heron', label: "Heron's Triangle", desc: 'Exact area from 3 sides (A, B, C)' },
-  { id: 'quad4', label: '4-Sided + Diagonal', desc: 'Exact area from 4 sides + AC or BD diagonal' },
-  { id: 'parallel', label: 'Parallel Plot (Amin)', desc: '((North+South)/2) × ((East+West)/2)' },
-  { id: 'right', label: 'Right Triangle', desc: '½ × Base × Height' },
-  { id: 'square', label: 'Square Area', desc: 'Side × Side (multi-square sum)' },
-  { id: 'rectangle', label: 'Rectangle Area', desc: 'Length × Width (multi-plot sum)' },
+const TOOL_KEYS: Array<{ id: GeometryToolId; labelKey: string; descKey: string }> = [
+  { id: 'heron', labelKey: 'toolHeron', descKey: 'geomHeronDesc' },
+  { id: 'quad4', labelKey: 'toolQuad4', descKey: 'geomQuad4Desc' },
+  { id: 'parallel', labelKey: 'toolParallel', descKey: 'geomParallelDesc' },
+  { id: 'right', labelKey: 'toolRight', descKey: 'geomRightDesc' },
+  { id: 'square', labelKey: 'toolSquare', descKey: 'geomSquareDesc' },
+  { id: 'rectangle', labelKey: 'toolRect', descKey: 'geomRectDesc' },
 ];
 
 function defaultRow(tool: GeometryToolId): ShapeRow {
@@ -60,6 +69,7 @@ function defaultRow(tool: GeometryToolId): ShapeRow {
 }
 
 export function GeometryCalculator({
+  lang,
   activeTool,
   onSelectTool,
   prefs,
@@ -86,6 +96,7 @@ export function GeometryCalculator({
   const lengthUnits = getActiveLengthUnits(prefs);
   const activeLength = lengthUnits.find((u) => u.id === unitId) ?? lengthUnits[0];
   const factorToFt = getLengthFactorToFt(activeLength.id, prefs);
+  const unitShort = lengthUnitShort(activeLength.id, lang, activeLength.shortLabel);
   const areaUnits = getActiveAreaUnits(prefs);
   const selectedUnits = areaUnits.filter((u) => prefs.selectedAreaUnitIds.includes(u.id));
   const stdBadge = getActiveStandardBadge(prefs);
@@ -103,7 +114,7 @@ export function GeometryCalculator({
         else result = calcRectangle(row.a, row.b, factorToFt);
         outputs.push({ rowId: row.id, result });
       } catch (err) {
-        outputs.push({ rowId: row.id, error: err instanceof Error ? err.message : 'Invalid inputs' });
+        outputs.push({ rowId: row.id, error: err instanceof Error ? err.message : tr(lang, 'geomInvalidInputs') });
       }
     }
     const valid = outputs.map((o) => o.result).filter((r): r is ShapeCalcOutput => Boolean(r));
@@ -111,7 +122,7 @@ export function GeometryCalculator({
     const totalPerimFt = valid.reduce((s, r) => s + r.perimeterFt, 0);
     const warnings = [...new Set(valid.flatMap((r) => r.warnings))];
     return { outputs, valid, totalSqFt, totalPerimFt, warnings };
-  }, [rows, activeTool, factorToFt]);
+  }, [rows, activeTool, factorToFt, lang]);
 
   const handleGenerate = () => {
     const n = Math.min(20, Math.max(1, Math.floor(Number(countInput) || 1)));
@@ -129,19 +140,21 @@ export function GeometryCalculator({
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
+  const activeMeta = TOOL_KEYS.find((t) => t.id === activeTool) ?? TOOL_KEYS[0];
+
   const buildPlotFromFirst = (): SavedMapPlot | null => {
     const first = computed.valid[0];
     if (!first) return null;
-    const label = TOOL_META.find((t) => t.id === activeTool)?.label ?? 'Plot';
+    const label = tr(lang, activeMeta.labelKey);
     return {
       id: makeId('plot'),
-      name: `${label} (${rows.length > 1 ? `${rows.length} shapes combined` : `${formatNumber(first.sqFt, 1)} sq.ft`})`,
+      name: `${label} (${rows.length > 1 ? `${rows.length}` : `${formatNumber(first.sqFt, 1)} sq.ft`})`,
       source: 'geometry',
       createdAt: new Date().toISOString(),
       areaSqFt: computed.totalSqFt,
       perimeterFt: computed.totalPerimFt,
       localPoints: first.vertices.map((v) => ({ x: v.x, y: v.y })),
-      notes: `Measured in ${activeLength.shortLabel} (${stdBadge})`,
+      notes: `${activeLength.shortLabel} (${stdBadge})`,
       color: '#145c43',
     };
   };
@@ -150,23 +163,23 @@ export function GeometryCalculator({
     const errs = computed.outputs.map((o) => o.error).filter((e): e is string => Boolean(e));
     setErrors(errs);
     if (computed.valid.length === 0) return;
-    const label = TOOL_META.find((t) => t.id === activeTool)?.label ?? activeTool;
+    const label = tr(lang, activeMeta.labelKey);
     const resultStr = prefs.splitMode
       ? formatSplitBreakdown(computed.totalSqFt, prefs)
       : `${formatNumber(computed.totalSqFt, 2)} Sq.ft`;
-    onLogHistory(label, `${rows.length} shape(s) in ${activeLength.shortLabel}`, resultStr, computed.totalSqFt);
-    notify('Area calculated and saved to History.');
+    onLogHistory(label, `${rows.length} × ${activeLength.shortLabel}`, resultStr, computed.totalSqFt);
+    notify(tr(lang, 'geomLogged'));
   };
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1>Geometry Area Calculators</h1>
-          <p>{TOOL_META.find((t) => t.id === activeTool)?.desc}</p>
+          <h1>{tr(lang, 'geomTitle')}</h1>
+          <p>{tr(lang, activeMeta.descKey)}</p>
         </div>
         <div className="row">
-          <label htmlFor="geom-unit" className="field-label">Input Unit</label>
+          <label htmlFor="geom-unit" className="field-label">{tr(lang, 'geomInputUnit')}</label>
           <select
             id="geom-unit"
             className="select"
@@ -175,14 +188,14 @@ export function GeometryCalculator({
             onChange={(e) => setUnitOverride({ base: prefs.measuringUnitId, value: e.target.value })}
           >
             {lengthUnits.map((u) => (
-              <option key={u.id} value={u.id}>{u.label}</option>
+              <option key={u.id} value={u.id}>{lengthUnitLabel(u.id, lang, u.label)}</option>
             ))}
           </select>
         </div>
       </div>
 
-      <div className="tablist" role="tablist" aria-label="Geometry calculator tools">
-        {TOOL_META.map((t) => (
+      <div className="tablist" role="tablist" aria-label={tr(lang, 'geomTitle')}>
+        {TOOL_KEYS.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -191,7 +204,7 @@ export function GeometryCalculator({
             aria-selected={activeTool === t.id}
             onClick={() => handleTabSelect(t.id)}
           >
-            {t.label}
+            {tr(lang, t.labelKey)}
           </button>
         ))}
       </div>
@@ -199,7 +212,7 @@ export function GeometryCalculator({
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="row-between">
           <div className="row">
-            <label htmlFor="shape-count" className="field-label">How many shapes?</label>
+            <label htmlFor="shape-count" className="field-label">{tr(lang, 'geomShapeCount')}</label>
             <input
               id="shape-count"
               className="input mono"
@@ -211,7 +224,7 @@ export function GeometryCalculator({
               onChange={(e) => setCountInput(e.target.value)}
             />
             <button type="button" className="btn btn-primary btn-sm" onClick={handleGenerate}>
-              Generate
+              {tr(lang, 'geomGenerate')}
             </button>
           </div>
           <button
@@ -222,7 +235,7 @@ export function GeometryCalculator({
               setCountInput(String(rows.length + 1));
             }}
           >
-            <Plus size={14} aria-hidden="true" /> Add Shape
+            <Plus size={14} aria-hidden="true" /> {tr(lang, 'geomAddShape')}
           </button>
         </div>
       </div>
@@ -234,7 +247,7 @@ export function GeometryCalculator({
           return (
             <div className="card" key={row.id}>
               <div className="card-header">
-                <h2 className="card-title">Shape #{idx + 1}</h2>
+                <h2 className="card-title">{tr(lang, 'geomShapeNum')} #{idx + 1}</h2>
                 {rows.length > 1 && (
                   <button
                     type="button"
@@ -245,7 +258,7 @@ export function GeometryCalculator({
                       setCountInput(String(next.length));
                     }}
                   >
-                    <Trash2 size={14} aria-hidden="true" /> Remove
+                    <Trash2 size={14} aria-hidden="true" /> {tr(lang, 'remove')}
                   </button>
                 )}
               </div>
@@ -254,30 +267,30 @@ export function GeometryCalculator({
                 <div className="stack" style={{ gap: 10 }}>
                   {activeTool === 'heron' && (
                     <div className="grid-3">
-                      <div className="field"><label htmlFor={`${pfx}-a`}>Side A ({activeLength.shortLabel})</label><input id={`${pfx}-a`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                      <div className="field"><label htmlFor={`${pfx}-b`}>Side B ({activeLength.shortLabel})</label><input id={`${pfx}-b`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
-                      <div className="field"><label htmlFor={`${pfx}-c`}>Side C ({activeLength.shortLabel})</label><input id={`${pfx}-c`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-a`}>{tr(lang, 'geomSideA')} ({unitShort})</label><input id={`${pfx}-a`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-b`}>{tr(lang, 'geomSideB')} ({unitShort})</label><input id={`${pfx}-b`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-c`}>{tr(lang, 'geomSideC')} ({unitShort})</label><input id={`${pfx}-c`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
                     </div>
                   )}
 
                   {activeTool === 'quad4' && (
                     <div className="stack" style={{ gap: 8 }}>
                       <div className="grid-2">
-                        <div className="field"><label htmlFor={`${pfx}-ab`}>AB North ({activeLength.shortLabel})</label><input id={`${pfx}-ab`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                        <div className="field"><label htmlFor={`${pfx}-bc`}>BC East ({activeLength.shortLabel})</label><input id={`${pfx}-bc`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
-                        <div className="field"><label htmlFor={`${pfx}-cd`}>CD South ({activeLength.shortLabel})</label><input id={`${pfx}-cd`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
-                        <div className="field"><label htmlFor={`${pfx}-da`}>DA West ({activeLength.shortLabel})</label><input id={`${pfx}-da`} className="input mono" type="number" step="any" value={row.d} onChange={(e) => updateRow(row.id, { d: e.target.value })} /></div>
+                        <div className="field"><label htmlFor={`${pfx}-ab`}>AB {tr(lang, 'north')} ({unitShort})</label><input id={`${pfx}-ab`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                        <div className="field"><label htmlFor={`${pfx}-bc`}>BC {tr(lang, 'east')} ({unitShort})</label><input id={`${pfx}-bc`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                        <div className="field"><label htmlFor={`${pfx}-cd`}>CD {tr(lang, 'south')} ({unitShort})</label><input id={`${pfx}-cd`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
+                        <div className="field"><label htmlFor={`${pfx}-da`}>DA {tr(lang, 'west')} ({unitShort})</label><input id={`${pfx}-da`} className="input mono" type="number" step="any" value={row.d} onChange={(e) => updateRow(row.id, { d: e.target.value })} /></div>
                       </div>
                       <div className="grid-2">
                         <div className="field">
-                          <label htmlFor={`${pfx}-dt`}>Diagonal Type</label>
+                          <label htmlFor={`${pfx}-dt`}>{tr(lang, 'geomDiagType')}</label>
                           <select id={`${pfx}-dt`} className="select" value={row.diagType} onChange={(e) => updateRow(row.id, { diagType: e.target.value as 'AC' | 'BD' })}>
-                            <option value="AC">Diagonal AC (A to C)</option>
-                            <option value="BD">Diagonal BD (B to D)</option>
+                            <option value="AC">{tr(lang, 'geomDiagAC')}</option>
+                            <option value="BD">{tr(lang, 'geomDiagBD')}</option>
                           </select>
                         </div>
                         <div className="field">
-                          <label htmlFor={`${pfx}-dg`}>Diagonal {row.diagType} ({activeLength.shortLabel})</label>
+                          <label htmlFor={`${pfx}-dg`}>{tr(lang, 'geomDiag')} {row.diagType} ({unitShort})</label>
                           <input id={`${pfx}-dg`} className="input mono" type="number" step="any" value={row.diag} onChange={(e) => updateRow(row.id, { diag: e.target.value })} />
                         </div>
                       </div>
@@ -286,42 +299,42 @@ export function GeometryCalculator({
 
                   {activeTool === 'parallel' && (
                     <div className="grid-2">
-                      <div className="field"><label htmlFor={`${pfx}-n`}>North ({activeLength.shortLabel})</label><input id={`${pfx}-n`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                      <div className="field"><label htmlFor={`${pfx}-s`}>South ({activeLength.shortLabel})</label><input id={`${pfx}-s`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
-                      <div className="field"><label htmlFor={`${pfx}-e`}>East ({activeLength.shortLabel})</label><input id={`${pfx}-e`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
-                      <div className="field"><label htmlFor={`${pfx}-w`}>West ({activeLength.shortLabel})</label><input id={`${pfx}-w`} className="input mono" type="number" step="any" value={row.d} onChange={(e) => updateRow(row.id, { d: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-n`}>{tr(lang, 'north')} ({unitShort})</label><input id={`${pfx}-n`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-s`}>{tr(lang, 'south')} ({unitShort})</label><input id={`${pfx}-s`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-e`}>{tr(lang, 'east')} ({unitShort})</label><input id={`${pfx}-e`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-w`}>{tr(lang, 'west')} ({unitShort})</label><input id={`${pfx}-w`} className="input mono" type="number" step="any" value={row.d} onChange={(e) => updateRow(row.id, { d: e.target.value })} /></div>
                     </div>
                   )}
 
                   {activeTool === 'right' && (
                     <div className="grid-2">
-                      <div className="field"><label htmlFor={`${pfx}-base`}>Base ({activeLength.shortLabel})</label><input id={`${pfx}-base`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                      <div className="field"><label htmlFor={`${pfx}-ht`}>Height ({activeLength.shortLabel})</label><input id={`${pfx}-ht`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-base`}>{tr(lang, 'geomBase')} ({unitShort})</label><input id={`${pfx}-base`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-ht`}>{tr(lang, 'geomHeight')} ({unitShort})</label><input id={`${pfx}-ht`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
                     </div>
                   )}
 
                   {activeTool === 'square' && (
-                    <div className="field"><label htmlFor={`${pfx}-side`}>Side ({activeLength.shortLabel})</label><input id={`${pfx}-side`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                    <div className="field"><label htmlFor={`${pfx}-side`}>{tr(lang, 'geomSide')} ({unitShort})</label><input id={`${pfx}-side`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
                   )}
 
                   {activeTool === 'rectangle' && (
                     <div className="grid-2">
-                      <div className="field"><label htmlFor={`${pfx}-len`}>Length ({activeLength.shortLabel})</label><input id={`${pfx}-len`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                      <div className="field"><label htmlFor={`${pfx}-wid`}>Width ({activeLength.shortLabel})</label><input id={`${pfx}-wid`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-len`}>{tr(lang, 'geomLength')} ({unitShort})</label><input id={`${pfx}-len`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-wid`}>{tr(lang, 'geomWidth')} ({unitShort})</label><input id={`${pfx}-wid`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
                     </div>
                   )}
 
                   {itemOut?.error && <div className="alert alert-error">{itemOut.error}</div>}
                   {itemOut?.result && (
                     <div className="mono" style={{ fontSize: '0.84rem', color: 'var(--brand-primary)', fontWeight: 600 }}>
-                      Area: {formatNumber(itemOut.result.sqFt, 2)} Sq.ft · Perimeter: {formatNumber(itemOut.result.perimeterFt / factorToFt, 2)} {activeLength.shortLabel}
+                      {tr(lang, 'area')}: {formatNumber(itemOut.result.sqFt, 2)} {tr(lang, 'sqft')} · {tr(lang, 'perimeter')}: {formatNumber(itemOut.result.perimeterFt / factorToFt, 2)} {unitShort}
                     </div>
                   )}
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'center' }}>
                   {itemOut?.result && (
-                    <ShapeDiagram result={itemOut.result} unitShort={activeLength.shortLabel} factorToFt={factorToFt} />
+                    <ShapeDiagram result={itemOut.result} unitShort={unitShort} factorToFt={factorToFt} />
                   )}
                 </div>
               </div>
@@ -349,16 +362,16 @@ export function GeometryCalculator({
             <span className="badge">{stdBadge}</span>
             <h2 style={{ margin: '6px 0 0', fontSize: '1.3rem', color: 'var(--brand-primary)' }}>
               {prefs.splitMode
-                ? formatSplitBreakdown(computed.totalSqFt, prefs)
-                : `${formatNumber(computed.totalSqFt, 2)} Sq.ft`}
+                ? localizeBreakdown(formatSplitBreakdown(computed.totalSqFt, prefs), lang)
+                : `${formatNumber(computed.totalSqFt, 2)} ${tr(lang, 'sqft')}`}
             </h2>
             <div className="mono" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-              Total: {formatNumber(computed.totalSqFt, 3)} Sq.ft · {formatNumber(computed.totalPerimFt, 2)} ft perimeter
+              {tr(lang, 'total')}: {formatNumber(computed.totalSqFt, 3)} {tr(lang, 'sqft')} · {formatNumber(computed.totalPerimFt, 2)} {lengthUnitShort('ft', lang, 'ft')} {tr(lang, 'perimeter')}
             </div>
           </div>
           <div className="row">
             <button type="button" className="btn btn-primary" onClick={handleLogCalculation}>
-              Calculate &amp; Log
+              {tr(lang, 'geomCalcLog')}
             </button>
             <button
               type="button"
@@ -368,10 +381,10 @@ export function GeometryCalculator({
                 const plot = buildPlotFromFirst();
                 if (!plot) return;
                 onSavePlot(plot);
-                notify('Saved plot to Map Cart.');
+                notify(tr(lang, 'geomSavedCart'));
               }}
             >
-              <Save size={15} aria-hidden="true" /> Save to Cart
+              <Save size={15} aria-hidden="true" /> {tr(lang, 'saveToCart')}
             </button>
             <button
               type="button"
@@ -382,7 +395,7 @@ export function GeometryCalculator({
                 if (plot) onOpenInBatwara(plot);
               }}
             >
-              <GitBranch size={15} aria-hidden="true" /> Batwara
+              <GitBranch size={15} aria-hidden="true" /> {tr(lang, 'navBatwara')}
             </button>
           </div>
         </div>
@@ -390,7 +403,7 @@ export function GeometryCalculator({
         <div className="conv-grid">
           {selectedUnits.map((u) => (
             <div key={u.id} className="conv-tile" style={{ background: 'var(--bg-subtle)' }}>
-              <div className="conv-tile-name">{u.label}</div>
+              <div className="conv-tile-name">{areaUnitLabel(u.id, lang, u.label)}</div>
               <div className="conv-tile-val">{formatNumber(computed.totalSqFt / u.factorToSqFt, 4)}</div>
             </div>
           ))}

@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Copy, SlidersHorizontal } from 'lucide-react';
+import { areaUnitLabel, lengthUnitLabel, localizeBreakdown, tr } from '../data/i18n';
+import type { Lang } from '../data/i18n';
 import {
   BIHAR_UNIT_STANDARDS,
   EXACT_CONSTANTS,
@@ -13,13 +15,14 @@ import {
 import type { UnitPreferences } from '../types';
 
 interface Props {
+  lang: Lang;
   prefs: UnitPreferences;
   onChangePrefs: (next: UnitPreferences) => void;
   onOpenSettings: () => void;
   notify: (msg: string) => void;
 }
 
-export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: Props) {
+export function UnitConverter({ lang, prefs, onChangePrefs, onOpenSettings, notify }: Props) {
   const [tab, setTab] = useState<'area' | 'length'>('area');
   const [sourceAreaId, setSourceAreaId] = useState<string>('dismil');
   const [sourceLengthId, setSourceLengthId] = useState<string>('kadi');
@@ -40,16 +43,19 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
   const activeLengthUnit = lengthUnits.find((u) => u.id === sourceLengthId) ?? lengthUnits[0];
   const baseFt = safeVal * activeLengthUnit.factorToFt;
 
+  const activeAreaDisplay = areaUnitLabel(activeAreaUnit.id, lang, activeAreaUnit.label);
+  const activeLengthDisplay = lengthUnitLabel(activeLengthUnit.id, lang, activeLengthUnit.label);
+
   const copySummary = async () => {
     const text =
       tab === 'area'
-        ? `${safeVal} ${activeAreaUnit.label} [${getActiveStandardLabel(prefs)}] = ${formatSplitBreakdown(baseSqFt, prefs)} | ${formatNumber(baseSqFt, 2)} Sq.ft`
-        : `${safeVal} ${activeLengthUnit.label} = ${formatNumber(baseFt, 3)} ft | ${formatNumber(baseFt / EXACT_CONSTANTS.FT_PER_M, 3)} m | ${formatNumber(baseFt / EXACT_CONSTANTS.FT_PER_KADI, 2)} kadi`;
+        ? `${safeVal} ${activeAreaDisplay} [${getActiveStandardLabel(prefs)}] = ${localizeBreakdown(formatSplitBreakdown(baseSqFt, prefs), lang)} | ${formatNumber(baseSqFt, 2)} ${tr(lang, 'sqft')}`
+        : `${safeVal} ${activeLengthDisplay} = ${formatNumber(baseFt, 3)} ft | ${formatNumber(baseFt / EXACT_CONSTANTS.FT_PER_M, 3)} m | ${formatNumber(baseFt / EXACT_CONSTANTS.FT_PER_KADI, 2)} kadi`;
     try {
       await navigator.clipboard.writeText(text);
-      notify('Conversion copied to clipboard.');
+      notify(tr(lang, 'copiedOk'));
     } catch {
-      notify('Clipboard unavailable in this browser context.');
+      notify(tr(lang, 'clipboardFail'));
     }
   };
 
@@ -57,32 +63,32 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
     <div>
       <div className="page-header">
         <div>
-          <h1>Bihar Unit Conversion</h1>
+          <h1>{tr(lang, 'convTitle')}</h1>
           <p>
-            Active: <strong>{getActiveStandardLabel(prefs)}</strong> · 1 Dhur = {formatNumber(factors.dhur, 2)} sq.ft.
-            Click any unit card to set input source.
+            {tr(lang, 'convActive')}: <strong>{getActiveStandardLabel(prefs)}</strong> · 1 {tr(lang, 'dhur')} = {formatNumber(factors.dhur, 2)} {tr(lang, 'sqft')}.{' '}
+            {tr(lang, 'convClickHint')}
           </p>
         </div>
         <div className="row">
           <button type="button" className="btn btn-sm" onClick={copySummary}>
-            <Copy size={14} aria-hidden="true" /> Copy Summary
+            <Copy size={14} aria-hidden="true" /> {tr(lang, 'copySummary')}
           </button>
           <button type="button" className="btn btn-sm" onClick={onOpenSettings}>
-            <SlidersHorizontal size={14} aria-hidden="true" /> Custom Laggi / Kattha
+            <SlidersHorizontal size={14} aria-hidden="true" /> {tr(lang, 'convCustomBtn')}
           </button>
         </div>
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="row-between" style={{ marginBottom: 14 }}>
-          <div className="segmented" role="group" aria-label="Conversion category">
+          <div className="segmented" role="group" aria-label={tr(lang, 'convTitle')}>
             <button
               type="button"
               className="seg-btn"
               aria-pressed={tab === 'area'}
               onClick={() => setTab('area')}
             >
-              Area Unit
+              {tr(lang, 'convAreaTab')}
             </button>
             <button
               type="button"
@@ -90,13 +96,13 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
               aria-pressed={tab === 'length'}
               onClick={() => setTab('length')}
             >
-              Measuring Unit
+              {tr(lang, 'convLengthTab')}
             </button>
           </div>
 
           <div className="row" style={{ gap: 12 }}>
             <div className="row" style={{ gap: 6 }}>
-              <label htmlFor="conv-std" className="field-label">Bihar Standard</label>
+              <label htmlFor="conv-std" className="field-label">{tr(lang, 'biharStandard')}</label>
               <select
                 id="conv-std"
                 className="select"
@@ -111,17 +117,17 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
                   })
                 }
               >
-                <optgroup label="Popular District / Belt Standards">
+                <optgroup label={tr(lang, 'convPopularGroup')}>
                   {popularStandards.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.shortLabel} ({formatNumber(s.katthaSqFt, 2)} sq.ft)
+                      {s.shortLabel} ({formatNumber(s.katthaSqFt, 2)} {tr(lang, 'sqft')})
                     </option>
                   ))}
                 </optgroup>
-                <optgroup label="Exact Laggi Formula Ladder">
+                <optgroup label={tr(lang, 'convLadderGroup')}>
                   {ladderStandards.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.shortLabel} ({formatNumber(s.katthaSqFt, 2)} sq.ft)
+                      {s.shortLabel} ({formatNumber(s.katthaSqFt, 2)} {tr(lang, 'sqft')})
                     </option>
                   ))}
                 </optgroup>
@@ -130,7 +136,7 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
 
             {tab === 'area' && (
               <label className="row" style={{ fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}>
-                <span>Split Mode</span>
+                <span>{tr(lang, 'splitMode')}</span>
                 <input
                   type="checkbox"
                   className="switch-input"
@@ -146,7 +152,7 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
         <div className="grid-2" style={{ alignItems: 'end' }}>
           <div className="field">
             <label htmlFor="conv-val">
-              Enter value ({tab === 'area' ? activeAreaUnit.label : activeLengthUnit.label})
+              {tr(lang, 'convEnterVal')} ({tab === 'area' ? activeAreaDisplay : activeLengthDisplay})
             </label>
             <input
               id="conv-val"
@@ -155,7 +161,7 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
               type="number"
               min="0"
               step="any"
-              placeholder="Enter value"
+              placeholder={tr(lang, 'convEnterVal')}
               value={rawInput}
               onChange={(e) => setRawInput(e.target.value)}
             />
@@ -163,10 +169,10 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
           {tab === 'area' && prefs.splitMode && (
             <div style={{ padding: '10px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
               <span style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-secondary)', display: 'block' }}>
-                Split Connected Result (Bigha → Kattha → Dhur → Dhurki)
+                {tr(lang, 'convSplitHeading')}
               </span>
               <span className="mono" style={{ fontSize: '1.06rem', fontWeight: 700, color: 'var(--brand-primary)' }}>
-                {formatSplitBreakdown(baseSqFt, prefs)}
+                {localizeBreakdown(formatSplitBreakdown(baseSqFt, prefs), lang)}
               </span>
             </div>
           )}
@@ -184,7 +190,7 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
                   className={`conv-tile${isActive ? ' active' : ''}`}
                   onClick={() => setSourceAreaId(u.id)}
                 >
-                  <div className="conv-tile-name">{u.label}</div>
+                  <div className="conv-tile-name">{areaUnitLabel(u.id, lang, u.label)}</div>
                   <div className="conv-tile-val">{formatNumber(baseSqFt / u.factorToSqFt, 4)}</div>
                 </button>
               );
@@ -198,7 +204,7 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
                   className={`conv-tile${isActive ? ' active' : ''}`}
                   onClick={() => setSourceLengthId(u.id)}
                 >
-                  <div className="conv-tile-name">{u.label}</div>
+                  <div className="conv-tile-name">{lengthUnitLabel(u.id, lang, u.label)}</div>
                   <div className="conv-tile-val">{formatNumber(baseFt / u.factorToFt, 4)}</div>
                 </button>
               );

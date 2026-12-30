@@ -35,22 +35,24 @@ import type {
 } from './types';
 import { normalizeSvgVertices } from './utils/geometry';
 import {
+  HEAVY_STORAGE_KEYS,
+  hydrateHeavyStores,
+  idbSet,
+  registerIdbErrorHandler,
+} from './utils/idb';
+import {
   createSamplePlots,
   escapeXml,
-  loadBatwaraProjects,
   loadHistory,
   loadLang,
   loadPlots,
   loadPreferences,
-  loadReports,
   makeId,
   registerStorageErrorHandler,
-  saveBatwaraProjects,
   saveHistory,
   saveLang,
   savePlots,
   savePreferences,
-  saveReports,
 } from './utils/storage';
 
 // Lazy-load heavy modules to split the production bundle cleanly
@@ -101,10 +103,10 @@ function createInitialReport(): ReportDocument {
   };
 }
 
-function ViewFallback() {
+function ViewFallback({ lang }: { lang: Lang }) {
   return (
     <div className="card" style={{ padding: 28, textAlign: 'center', color: 'var(--text-secondary)' }}>
-      Loading module…
+      {tr(lang, 'loadingModule')}
     </div>
   );
 }
@@ -123,8 +125,10 @@ export default function App() {
     const existing = loadPlots();
     return existing.length > 0 ? existing : createSamplePlots();
   });
-  const [batwaraProjects, setBatwaraProjects] = useState<SavedBatwaraProject[]>(() => loadBatwaraProjects());
-  const [reports, setReports] = useState<ReportDocument[]>(() => loadReports());
+  const [batwaraProjects, setBatwaraProjects] = useState<SavedBatwaraProject[]>([]);
+  const [reports, setReports] = useState<ReportDocument[]>([]);
+  const [heavyReady, setHeavyReady] = useState(false);
+
   const [activeReport, setActiveReport] = useState<ReportDocument>(() => createInitialReport());
   const [history, setHistory] = useState<HistoryRecord[]>(() => loadHistory());
   const [incomingBatwaraPlot, setIncomingBatwaraPlot] = useState<SavedMapPlot | null>(null);
@@ -136,14 +140,41 @@ export default function App() {
 
   useEffect(() => {
     registerStorageErrorHandler(notify);
+    registerIdbErrorHandler(notify);
+  }, [notify]);
+
+  // Hydrate heavy stores from IndexedDB (with one-time migration from legacy localStorage keys)
+  useEffect(() => {
+    let active = true;
+    hydrateHeavyStores().then((res) => {
+      if (!active) return;
+      setReports(res.reports);
+      setBatwaraProjects(res.batwaraProjects);
+      setHeavyReady(true);
+      if (res.migratedCount > 0) {
+        notify(tr(loadLang(), 'recMigratedNote'));
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [notify]);
 
   useEffect(() => saveLang(lang), [lang]);
   useEffect(() => { savePreferences(prefs); }, [prefs]);
   useEffect(() => { savePlots(plots); }, [plots]);
-  useEffect(() => { saveBatwaraProjects(batwaraProjects); }, [batwaraProjects]);
-  useEffect(() => { saveReports(reports); }, [reports]);
   useEffect(() => { saveHistory(history); }, [history]);
+
+  // Persist heavy stores only after initial IndexedDB hydration completes
+  useEffect(() => {
+    if (!heavyReady) return;
+    void idbSet(HEAVY_STORAGE_KEYS.batwara, batwaraProjects);
+  }, [batwaraProjects, heavyReady]);
+
+  useEffect(() => {
+    if (!heavyReady) return;
+    void idbSet(HEAVY_STORAGE_KEYS.reports, reports);
+  }, [reports, heavyReady]);
 
   useEffect(() => {
     if (!toast) return;
@@ -258,7 +289,7 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     }));
     setRoute('report');
-    notify(`Added "${plot.name}" to Land Report.`);
+    notify(tr(lang, 'addToReport'));
   };
 
   const handleSaveReport = (doc: ReportDocument) => {
@@ -279,6 +310,7 @@ export default function App() {
     setBatwaraProjects(payload.batwaraProjects);
     setReports(payload.reports);
     setHistory(payload.history);
+    setHeavyReady(true);
   };
 
   const stdBadge = getActiveStandardBadge(prefs);
@@ -327,8 +359,8 @@ export default function App() {
             type="button"
             className="header-chip"
             onClick={() => setCalcOpen(true)}
-            aria-label="Open Land Calculator"
-            title="Open Land Calculator"
+            aria-label={tr(lang, 'openCalculator')}
+            title={tr(lang, 'openCalculator')}
           >
             <Calculator size={14} aria-hidden="true" />
           </button>
@@ -336,7 +368,7 @@ export default function App() {
             type="button"
             className="header-chip"
             onClick={() => setLang((l) => (l === 'en' ? 'hi' : 'en'))}
-            aria-label="Toggle English or Hindi language"
+            aria-label={tr(lang, 'toggleLanguage')}
           >
             <Languages size={14} aria-hidden="true" />
             {lang === 'en' ? 'हिन्दी' : 'EN'}
@@ -345,7 +377,7 @@ export default function App() {
             type="button"
             className="header-chip"
             onClick={() => setSettingsOpen(true)}
-            aria-label="Open Bihar Laggi and unit settings"
+            aria-label={tr(lang, 'openSettings')}
           >
             <MapPin size={14} aria-hidden="true" />
             {stdBadge}
@@ -383,6 +415,7 @@ export default function App() {
 
         {route === 'geometry' && (
           <GeometryCalculator
+            lang={lang}
             activeTool={geomTool}
             onSelectTool={setGeomTool}
             prefs={prefs}
@@ -395,6 +428,7 @@ export default function App() {
 
         {route === 'converter' && (
           <UnitConverter
+            lang={lang}
             prefs={prefs}
             onChangePrefs={setPrefs}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -403,8 +437,9 @@ export default function App() {
         )}
 
         {route === 'map' && (
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback lang={lang} />}>
             <SatelliteMap
+              lang={lang}
               prefs={prefs}
               onOpenSettings={() => setSettingsOpen(true)}
               onSavePlot={handleSavePlot}
@@ -416,8 +451,9 @@ export default function App() {
         )}
 
         {route === 'batwara' && (
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback lang={lang} />}>
             <BatwaraCAD
+              lang={lang}
               prefs={prefs}
               savedPlots={plots}
               incomingPlot={incomingBatwaraPlot}
@@ -432,7 +468,7 @@ export default function App() {
         )}
 
         {route === 'report' && (
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback lang={lang} />}>
             <LandReportEditor
               lang={lang}
               prefs={prefs}
@@ -446,8 +482,9 @@ export default function App() {
         )}
 
         {route === 'records' && (
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback lang={lang} />}>
             <RecordsView
+              lang={lang}
               activeTab={recordsTab}
               onSelectTab={setRecordsTab}
               prefs={prefs}
@@ -495,8 +532,8 @@ export default function App() {
         <button
           type="button"
           className="calc-fab"
-          aria-label="Open Land Calculator"
-          title="Open Land Calculator (=)"
+          aria-label={tr(lang, 'openCalculator')}
+          title={tr(lang, 'openCalculator')}
           onClick={() => setCalcOpen(true)}
         >
           <Calculator size={22} aria-hidden="true" />
@@ -505,6 +542,7 @@ export default function App() {
 
       <UnitSettingsDialog
         open={settingsOpen}
+        lang={lang}
         onClose={() => setSettingsOpen(false)}
         prefs={prefs}
         onChange={setPrefs}
@@ -513,6 +551,7 @@ export default function App() {
 
       <FloatingCalculator
         open={calcOpen}
+        lang={lang}
         onClose={() => setCalcOpen(false)}
         prefs={prefs}
         onLogHistory={(title, summary, res, area) => logHistory('calculator', title, summary, res, area)}

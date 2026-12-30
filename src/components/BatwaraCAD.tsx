@@ -6,8 +6,11 @@ import {
   Plus,
   RotateCw,
   Save,
+  Share2,
   Trash2,
 } from 'lucide-react';
+import { lengthUnitShort, localizeBreakdown, tr } from '../data/i18n';
+import type { Lang } from '../data/i18n';
 import { formatNumber, formatSplitBreakdown, getActiveStandardBadge } from '../data/units';
 import type {
   BatwaraShareInput,
@@ -25,6 +28,7 @@ import {
   polygonCentroid2D,
   splitPolygonByShares,
 } from '../utils/geometry';
+import { downloadBlobFile, shareOrDownloadFile } from '../utils/share';
 import { downloadTextFile, escapeXml, makeId } from '../utils/storage';
 
 const SHARE_COLORS = ['#145c43', '#d96b27', '#2563eb', '#0d9488', '#b45309', '#6b7280', '#be185d', '#4f46e5'];
@@ -72,6 +76,7 @@ interface DragSnapshot {
 }
 
 interface Props {
+  lang: Lang;
   prefs: UnitPreferences;
   savedPlots: SavedMapPlot[];
   incomingPlot: SavedMapPlot | null;
@@ -84,6 +89,7 @@ interface Props {
 }
 
 export function BatwaraCAD({
+  lang,
   prefs,
   savedPlots,
   incomingPlot,
@@ -105,6 +111,7 @@ export function BatwaraCAD({
   const [snapFt, setSnapFt] = useState<number>(1);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [activeSnapshot, setActiveSnapshot] = useState<DragSnapshot | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [shares, setShares] = useState<BatwaraShareInput[]>([
     { id: makeId('sh'), label: 'Share A', value: 1, color: SHARE_COLORS[0] },
     { id: makeId('sh'), label: 'Share B', value: 1, color: SHARE_COLORS[1] },
@@ -122,12 +129,12 @@ export function BatwaraCAD({
         setShares(incomingProject.shares.map((s) => ({ ...s })));
       }
       onClearIncoming();
-      notify(`Reopened Batwara project "${incomingProject.name}".`);
+      notify(`"${incomingProject.name}"`);
     } else if (incomingPlot && incomingPlot.localPoints && incomingPlot.localPoints.length >= 3) {
       setPolygon(incomingPlot.localPoints.map((p) => ({ ...p })));
       setProjectName(`${incomingPlot.name} — Batwara`);
       onClearIncoming();
-      notify(`Loaded "${incomingPlot.name}" into Batwara CAD.`);
+      notify(`"${incomingPlot.name}"`);
     }
   }, [incomingPlot, incomingProject, onClearIncoming, notify]);
 
@@ -169,7 +176,6 @@ export function BatwaraCAD({
     return { minX, minY, offX, offY, scale };
   }, [polygon]);
 
-  // Freeze transform while dragging so canvas does not rescale under the cursor
   const viewSnap = activeSnapshot ?? liveSnapshot;
   const transform = (p: Point2D): Point2D => ({
     x: viewSnap.offX + (p.x - viewSnap.minX) * viewSnap.scale,
@@ -244,6 +250,40 @@ ${shareEls}
 </svg>`;
   };
 
+  const renderPngBlob = (): Promise<Blob> =>
+    new Promise<Blob>((resolve, reject) => {
+      const svg = buildSnapshotSvg();
+      const img = new Image();
+      const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('SVG render failed'));
+      };
+
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = SVG_W * 2;
+        canvas.height = SVG_H * 2;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(url);
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        ctx.fillStyle = '#fbfcf9';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        canvas.toBlob((pngBlob) => {
+          if (pngBlob) resolve(pngBlob);
+          else reject(new Error('PNG encode failed'));
+        }, 'image/png');
+      };
+      img.src = url;
+    });
+
   const handleSave = () => {
     if (!partition || selfIntersecting) return;
     const proj: SavedBatwaraProject = {
@@ -261,19 +301,19 @@ ${shareEls}
     };
     onSaveProject(proj);
     onLogHistory(
-      'Batwara CAD',
+      tr(lang, 'navBatwara'),
       `${shares.length} shares @ ${angleDeg}° (${proj.name})`,
       formatSplitBreakdown(rawTotalSqFt, prefs),
       rawTotalSqFt
     );
-    notify(`Saved Batwara project "${proj.name}".`);
+    notify(tr(lang, 'batSavedMsg'));
   };
 
   const handleSendToReport = () => {
     if (!partition) return;
     onAddMapToReport({
       id: makeId('rmap'),
-      title: `${projectName} (${angleDeg}° cut)`,
+      title: `${projectName} (${angleDeg}°)`,
       svgMarkup: buildSnapshotSvg(),
       vectorSource: {
         kind: 'batwara',
@@ -287,70 +327,63 @@ ${shareEls}
       hatchAngle: 45,
       widthPct: 100,
     });
-    notify('Added Batwara CAD drawing to Land Report.');
+    notify(tr(lang, 'batAddedReport'));
   };
 
   const exportSvg = () => {
     downloadTextFile(`${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.svg`, buildSnapshotSvg(), 'image/svg+xml');
-    notify('Exported Batwara SVG.');
+    notify(tr(lang, 'batExportSvgOk'));
   };
 
-  const exportPng = () => {
-    const svg = buildSnapshotSvg();
-    const img = new Image();
-    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      notify('Could not export Batwara PNG.');
-    };
-
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = SVG_W * 2;
-      canvas.height = SVG_H * 2;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#fbfcf9';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob((pngBlob) => {
-          if (pngBlob) {
-            const pngUrl = URL.createObjectURL(pngBlob);
-            const a = document.createElement('a');
-            a.href = pngUrl;
-            a.download = `${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.png`;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(pngUrl), 1500);
-          }
-          notify('Exported Batwara PNG.');
-        });
-      }
-      URL.revokeObjectURL(url);
-    };
-    img.src = url;
+  const exportPng = async () => {
+    try {
+      const pngBlob = await renderPngBlob();
+      downloadBlobFile(pngBlob, `${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.png`);
+      notify(tr(lang, 'batExportPngOk'));
+    } catch {
+      notify(tr(lang, 'batExportPngErr'));
+    }
   };
+
+  const sharePng = async () => {
+    setSharing(true);
+    try {
+      const pngBlob = await renderPngBlob();
+      const filename = `${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.png`;
+      const outcome = await shareOrDownloadFile(pngBlob, filename, projectName || tr(lang, 'batTitle'));
+      if (outcome === 'shared') notify(tr(lang, 'sharedOk'));
+      else if (outcome === 'downloaded') notify(tr(lang, 'downloadedOk'));
+    } catch {
+      notify(tr(lang, 'batExportPngErr'));
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  const ftShort = lengthUnitShort('ft', lang, 'ft');
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1>Batwara CAD — Land Division</h1>
-          <p>Drag corner vertices to reshape the parcel, adjust cut angle, and split shares with exact area equalization.</p>
+          <h1>{tr(lang, 'batTitle')}</h1>
+          <p>{tr(lang, 'batDesc')}</p>
         </div>
         <div className="row">
           <button type="button" className="btn btn-sm" onClick={exportSvg}>
-            <Download size={14} aria-hidden="true" /> SVG
+            <Download size={14} aria-hidden="true" /> {tr(lang, 'svg')}
           </button>
           <button type="button" className="btn btn-sm" onClick={exportPng}>
-            <Download size={14} aria-hidden="true" /> PNG
+            <Download size={14} aria-hidden="true" /> {tr(lang, 'png')}
+          </button>
+          <button type="button" className="btn btn-sm" disabled={sharing} onClick={sharePng}>
+            <Share2 size={14} aria-hidden="true" /> {sharing ? tr(lang, 'sharing') : tr(lang, 'share')}
           </button>
           <button type="button" className="btn btn-primary btn-sm" onClick={handleSave} disabled={selfIntersecting}>
-            <Save size={14} aria-hidden="true" /> Save Project
+            <Save size={14} aria-hidden="true" /> {tr(lang, 'batSaveProj')}
           </button>
           <button type="button" className="btn btn-terra btn-sm" onClick={handleSendToReport} disabled={selfIntersecting}>
-            <FileText size={14} aria-hidden="true" /> Add to Report
+            <FileText size={14} aria-hidden="true" /> {tr(lang, 'addToReport')}
           </button>
         </div>
       </div>
@@ -361,7 +394,7 @@ ${shareEls}
             <div className="cad-canvas-toolbar" role="toolbar" aria-label="CAD plot loader and snap controls">
               <div className="row" style={{ gap: 6 }}>
                 <select
-                  aria-label="Load preset or saved plot"
+                  aria-label={tr(lang, 'batLoadPlaceholder')}
                   className="select"
                   style={{ width: 'auto', minBlockSize: 32, padding: '4px 8px', fontSize: '0.82rem' }}
                   defaultValue=""
@@ -382,12 +415,12 @@ ${shareEls}
                     e.target.value = '';
                   }}
                 >
-                  <option value="">Load Plot / Cart…</option>
-                  <optgroup label="Demo Presets">
+                  <option value="">{tr(lang, 'batLoadPlaceholder')}</option>
+                  <optgroup label={tr(lang, 'batDemoPresets')}>
                     {PRESET_PLOTS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
                   </optgroup>
                   {savedPlots.filter((p) => (p.localPoints?.length ?? 0) >= 3).length > 0 && (
-                    <optgroup label="Saved Map Cart">
+                    <optgroup label={tr(lang, 'batSavedCartGroup')}>
                       {savedPlots
                         .filter((p) => (p.localPoints?.length ?? 0) >= 3)
                         .map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -395,17 +428,17 @@ ${shareEls}
                   )}
                 </select>
                 <label htmlFor="cad-snap" className="row" style={{ fontSize: '0.8rem', fontWeight: 600, gap: 4 }}>
-                  Snap:
+                  {tr(lang, 'batSnap')}:
                   <select id="cad-snap" className="select" style={{ width: 'auto', minBlockSize: 30, padding: '2px 6px', fontSize: '0.78rem' }} value={snapFt} onChange={(e) => setSnapFt(Number(e.target.value))}>
-                    <option value={0}>Off</option>
-                    <option value={0.5}>0.5 ft</option>
-                    <option value={1}>1 ft</option>
-                    <option value={5}>5 ft</option>
+                    <option value={0}>{tr(lang, 'batSnapOff')}</option>
+                    <option value={0.5}>0.5 {ftShort}</option>
+                    <option value={1}>1 {ftShort}</option>
+                    <option value={5}>5 {ftShort}</option>
                   </select>
                 </label>
               </div>
               <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', fontWeight: 700 }}>
-                Total: {formatNumber(rawTotalSqFt, 2)} Sq.ft · {formatSplitBreakdown(rawTotalSqFt, prefs)}
+                {tr(lang, 'total')}: {formatNumber(rawTotalSqFt, 2)} {tr(lang, 'sqft')} · {localizeBreakdown(formatSplitBreakdown(rawTotalSqFt, prefs), lang)}
               </div>
             </div>
 
@@ -417,7 +450,7 @@ ${shareEls}
               onPointerUp={endDrag}
               onPointerCancel={endDrag}
               role="img"
-              aria-label="Interactive Batwara CAD polygon divider canvas"
+              aria-label={tr(lang, 'batTitle')}
             >
               <defs>
                 <pattern id="cad-grid" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -440,7 +473,7 @@ ${shareEls}
                     const c = transform(polygonCentroid2D(partition.roadPolygon));
                     return (
                       <text x={c.x} y={c.y} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#334155">
-                        Passage ({roadWidthFt} ft)
+                        {tr(lang, 'batPassage')} ({roadWidthFt} {ftShort})
                       </text>
                     );
                   })()}
@@ -467,7 +500,7 @@ ${shareEls}
                       {sh?.label}
                     </text>
                     <text x={c.x} y={c.y + 12} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#1f3b30">
-                      {formatNumber(area, 1)} sq.ft
+                      {formatNumber(area, 1)} {tr(lang, 'sqft')}
                     </text>
                   </g>
                 );
@@ -494,7 +527,7 @@ ${shareEls}
                       fontWeight="700"
                       fill="#163b2d"
                     >
-                      {formatNumber(edgeFt, 1)} ft
+                      {formatNumber(edgeFt, 1)} {ftShort}
                     </text>
                     <circle
                       cx={q.x}
@@ -523,33 +556,33 @@ ${shareEls}
           {selfIntersecting && (
             <div className="alert alert-error">
               <AlertTriangle size={16} aria-hidden="true" />
-              <span>Polygon edges cross each other. Drag vertices back into a clean loop.</span>
+              <span>{tr(lang, 'batCrossWarn')}</span>
             </div>
           )}
 
           {!selfIntersecting && !isConvex && (
             <div className="alert alert-warn">
               <AlertTriangle size={16} aria-hidden="true" />
-              <span>Concave (inward-bending) plot detected. Half-plane clipping assumes convexity — verify strip boundaries before finalizing.</span>
+              <span>{tr(lang, 'batConcaveWarn')}</span>
             </div>
           )}
 
           {mode === 'percent' && Math.abs(percentSum - 100) > 0.01 && (
             <div className="alert alert-warn">
               <AlertTriangle size={16} aria-hidden="true" />
-              <span>Percentages sum to {formatNumber(percentSum, 2)}% (not 100%). Strips are normalized proportionally.</span>
+              <span>{tr(lang, 'batPercentWarn')} ({formatNumber(percentSum, 2)}%)</span>
             </div>
           )}
 
-          <div className="table-wrapper" role="region" tabIndex={0} aria-label="Batwara share breakdown">
+          <div className="table-wrapper" role="region" tabIndex={0} aria-label={tr(lang, 'batShareholders')}>
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Shareholder</th>
-                  <th>Weight</th>
-                  <th>Sq.ft</th>
-                  <th>Dismil</th>
-                  <th>Split ({stdBadge})</th>
+                  <th>{tr(lang, 'batShareholder')}</th>
+                  <th>{tr(lang, 'batWeight')}</th>
+                  <th>{tr(lang, 'sqft')}</th>
+                  <th>{tr(lang, 'dismil')}</th>
+                  <th>{tr(lang, 'splitMode')} ({stdBadge})</th>
                 </tr>
               </thead>
               <tbody>
@@ -567,17 +600,17 @@ ${shareEls}
                       <td className="mono">{formatNumber(pct, 1)}%</td>
                       <td className="mono">{formatNumber(area, 2)}</td>
                       <td className="mono">{formatNumber(area / 435.6, 4)}</td>
-                      <td style={{ fontSize: '0.82rem', fontWeight: 600 }}>{formatSplitBreakdown(area, prefs)}</td>
+                      <td style={{ fontSize: '0.82rem', fontWeight: 600 }}>{localizeBreakdown(formatSplitBreakdown(area, prefs), lang)}</td>
                     </tr>
                   );
                 })}
                 {partition && partition.roadAreaSqFt > 0 && (
                   <tr>
-                    <th>Passage / Road</th>
+                    <th>{tr(lang, 'batPassage')}</th>
                     <td className="mono">{formatNumber((partition.roadAreaSqFt / rawTotalSqFt) * 100, 1)}%</td>
                     <td className="mono">{formatNumber(partition.roadAreaSqFt, 2)}</td>
                     <td className="mono">{formatNumber(partition.roadAreaSqFt / 435.6, 4)}</td>
-                    <td style={{ fontSize: '0.82rem' }}>{formatSplitBreakdown(partition.roadAreaSqFt, prefs)}</td>
+                    <td style={{ fontSize: '0.82rem' }}>{localizeBreakdown(formatSplitBreakdown(partition.roadAreaSqFt, prefs), lang)}</td>
                   </tr>
                 )}
               </tbody>
@@ -587,13 +620,13 @@ ${shareEls}
 
         <aside className="card stack">
           <div className="field">
-            <label htmlFor="bat-name">Project Name</label>
+            <label htmlFor="bat-name">{tr(lang, 'batProjectName')}</label>
             <input id="bat-name" className="input" value={projectName} onChange={(e) => setProjectName(e.target.value)} />
           </div>
 
           <div className="field">
             <label htmlFor="bat-angle" className="row-between">
-              <span>Cut Angle</span>
+              <span>{tr(lang, 'batCutAngle')}</span>
               <span className="mono" style={{ color: 'var(--brand-primary)' }}>{angleDeg}°</span>
             </label>
             <input
@@ -615,7 +648,7 @@ ${shareEls}
           </div>
 
           <div className="field">
-            <label htmlFor="bat-road">Optional Road / Passage Strip (ft)</label>
+            <label htmlFor="bat-road">{tr(lang, 'batRoadStrip')}</label>
             <input
               id="bat-road"
               className="input mono"
@@ -629,11 +662,11 @@ ${shareEls}
           </div>
 
           <div>
-            <span className="field-label" style={{ display: 'block', marginBottom: 6 }}>Division Mode</span>
-            <div className="segmented" role="group" aria-label="Division mode">
+            <span className="field-label" style={{ display: 'block', marginBottom: 6 }}>{tr(lang, 'batDivMode')}</span>
+            <div className="segmented" role="group" aria-label={tr(lang, 'batDivMode')}>
               {(['equal', 'ratio', 'percent'] as const).map((m) => (
                 <button key={m} type="button" className="seg-btn" aria-pressed={mode === m} onClick={() => setMode(m)}>
-                  {m === 'equal' ? 'Equal' : m === 'ratio' ? 'Ratio' : '%'}
+                  {m === 'equal' ? tr(lang, 'batModeEqual') : m === 'ratio' ? tr(lang, 'batModeRatio') : tr(lang, 'batModePercent')}
                 </button>
               ))}
             </div>
@@ -641,7 +674,7 @@ ${shareEls}
 
           <div className="stack" style={{ gap: 8 }}>
             <div className="row-between">
-              <span className="field-label">Shareholders ({shares.length})</span>
+              <span className="field-label">{tr(lang, 'batShareholders')} ({shares.length})</span>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -657,7 +690,7 @@ ${shareEls}
                   ])
                 }
               >
-                <Plus size={13} aria-hidden="true" /> Add
+                <Plus size={13} aria-hidden="true" /> {tr(lang, 'add')}
               </button>
             </div>
             {shares.map((sh) => (
@@ -671,7 +704,7 @@ ${shareEls}
                 />
                 <input
                   className="input"
-                  aria-label="Shareholder name"
+                  aria-label={tr(lang, 'batShareholder')}
                   style={{ minBlockSize: 34, padding: '4px 8px', fontSize: '0.84rem' }}
                   value={sh.label}
                   onChange={(e) => setShares((p) => p.map((x) => (x.id === sh.id ? { ...x, label: e.target.value } : x)))}
@@ -679,7 +712,7 @@ ${shareEls}
                 {mode !== 'equal' && (
                   <input
                     className="input mono"
-                    aria-label={`${sh.label} share value`}
+                    aria-label={`${sh.label} ${tr(lang, 'batWeight')}`}
                     type="number"
                     min="0.1"
                     step="any"
@@ -694,7 +727,7 @@ ${shareEls}
                   <button
                     type="button"
                     className="btn btn-icon btn-sm"
-                    aria-label={`Remove ${sh.label}`}
+                    aria-label={`${tr(lang, 'remove')} ${sh.label}`}
                     onClick={() => setShares((p) => p.filter((x) => x.id !== sh.id))}
                   >
                     <Trash2 size={13} />

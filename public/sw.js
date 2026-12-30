@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zameencad-bihar-v3';
+const CACHE_NAME = 'zameencad-bihar-v4';
 const BASE = new URL(self.registration.scope).pathname;
 const SHELL_URLS = [BASE, `${BASE}index.html`, `${BASE}favicon.svg`, `${BASE}manifest.webmanifest`];
 

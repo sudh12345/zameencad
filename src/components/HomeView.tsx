@@ -17,7 +17,7 @@ import {
   Triangle,
   TriangleRight,
 } from 'lucide-react';
-import { tr } from '../data/i18n';
+import { localizeBreakdown, tr } from '../data/i18n';
 import type { Lang } from '../data/i18n';
 import { formatAreaPrimary, getActiveBiharFactors, getActiveStandardBadge, formatNumber } from '../data/units';
 import type { AppRoute, GeometryToolId, RecordsTabId, SavedMapPlot, UnitPreferences } from '../types';
@@ -53,26 +53,23 @@ export function HomeView({
   const factors = getActiveBiharFactors(prefs);
 
   const tools = [
-    { label: "Heron's Triangle", sub: '3-side irregular plot', icon: Triangle, action: () => onOpenGeometry('heron') },
-    { label: '4-Sided + Diagonal', sub: 'Exact AC/BD method', icon: Pentagon, action: () => onOpenGeometry('quad4') },
-    { label: 'Parallel Plot', sub: 'Amin average method', icon: Ruler, action: () => onOpenGeometry('parallel') },
-    { label: 'Right Triangle', sub: 'Base × Height ÷ 2', icon: TriangleRight, action: () => onOpenGeometry('right') },
-    { label: 'Square Area', sub: 'Multi-square sum', icon: Square, action: () => onOpenGeometry('square') },
-    { label: 'Rectangle Area', sub: 'Length × Width sum', icon: RectangleHorizontal, action: () => onOpenGeometry('rectangle') },
-    { label: 'Unit Conversion', sub: 'Bihar Laggi & Kattha', icon: ArrowLeftRight, action: () => onNavigate('converter') },
-    { label: 'Satellite Map', sub: 'ArcGIS imagery & GPS', icon: MapIcon, featured: true, action: () => onNavigate('map') },
-    { label: 'Land Calculator', sub: 'Simple & Units (=)', icon: Calculator, featured: true, action: onOpenCalc },
+    { label: tr(lang, 'toolHeron'), sub: tr(lang, 'toolHeronSub'), icon: Triangle, action: () => onOpenGeometry('heron') },
+    { label: tr(lang, 'toolQuad4'), sub: tr(lang, 'toolQuad4Sub'), icon: Pentagon, action: () => onOpenGeometry('quad4') },
+    { label: tr(lang, 'toolParallel'), sub: tr(lang, 'toolParallelSub'), icon: Ruler, action: () => onOpenGeometry('parallel') },
+    { label: tr(lang, 'toolRight'), sub: tr(lang, 'toolRightSub'), icon: TriangleRight, action: () => onOpenGeometry('right') },
+    { label: tr(lang, 'toolSquare'), sub: tr(lang, 'toolSquareSub'), icon: Square, action: () => onOpenGeometry('square') },
+    { label: tr(lang, 'toolRect'), sub: tr(lang, 'toolRectSub'), icon: RectangleHorizontal, action: () => onOpenGeometry('rectangle') },
+    { label: tr(lang, 'toolConvert'), sub: tr(lang, 'toolConvertSub'), icon: ArrowLeftRight, action: () => onNavigate('converter') },
+    { label: tr(lang, 'toolMap'), sub: tr(lang, 'toolMapSub'), icon: MapIcon, featured: true, action: () => onNavigate('map') },
+    { label: tr(lang, 'toolCalc'), sub: tr(lang, 'toolCalcSub'), icon: Calculator, featured: true, action: onOpenCalc },
   ];
 
   return (
     <div>
       <section className="home-hero">
         <div>
-          <h1>{tr(lang, 'appName')} Bihar</h1>
-          <p>
-            Offline-first Bihar land measurement with district Laggi &amp; Kattha presets,
-            satellite pin plotting, CAD Batwara division, and printable A4 reports.
-          </p>
+          <h1>{tr(lang, 'appName')} {lang === 'hi' ? 'बिहार' : 'Bihar'}</h1>
+          <p>{tr(lang, 'homeHeroDesc')}</p>
         </div>
         <div className="home-hero-actions">
           <button
@@ -82,10 +79,10 @@ export function HomeView({
             onClick={onOpenSettings}
           >
             <MapPin size={15} aria-hidden="true" />
-            {stdBadge} ({formatNumber(factors.kattha, 0)} sq.ft)
+            {stdBadge} ({formatNumber(factors.kattha, 0)} {tr(lang, 'sqft')})
           </button>
           <button type="button" className="btn btn-terra" onClick={() => onNavigate('map')}>
-            <MapIcon size={15} aria-hidden="true" /> Open Satellite Map
+            <MapIcon size={15} aria-hidden="true" /> {tr(lang, 'openSatelliteMap')}
           </button>
         </div>
       </section>
@@ -122,14 +119,14 @@ export function HomeView({
         </div>
       </section>
 
-      <section className="feature-banners" aria-label="Core workflows">
+      <section className="feature-banners" aria-label={tr(lang, 'measurementTools')}>
         <button type="button" className="feature-banner primary" onClick={() => onNavigate('batwara')}>
           <span className="banner-icon">
             <GitBranch size={22} aria-hidden="true" />
           </span>
           <div>
-            <div className="banner-title">Batwara CAD Partition</div>
-            <div className="banner-sub">Split irregular plots by equal shares, ratios, or percent with passage strip &amp; SVG/PNG export.</div>
+            <div className="banner-title">{tr(lang, 'bannerBatwaraTitle')}</div>
+            <div className="banner-sub">{tr(lang, 'bannerBatwaraSub')}</div>
           </div>
         </button>
 
@@ -138,8 +135,8 @@ export function HomeView({
             <FileText size={22} aria-hidden="true" />
           </span>
           <div>
-            <div className="banner-title">Make A4 Land Report</div>
-            <div className="banner-sub">Word-style ribbon editor with Khata/Khesra/Rakba table, Chauhaddi, compass rose &amp; signature pad.</div>
+            <div className="banner-title">{tr(lang, 'bannerReportTitle')}</div>
+            <div className="banner-sub">{tr(lang, 'bannerReportSub')}</div>
           </div>
         </button>
       </section>
@@ -152,36 +149,36 @@ export function HomeView({
           <button type="button" className="tool-tile" onClick={() => onOpenRecords('cart')}>
             <span className="tool-tile-icon"><ShoppingCart size={18} aria-hidden="true" /></span>
             <div>
-              <div className="tool-tile-label">Map Cart</div>
-              <div className="tool-tile-sub tabular">{plots.length} saved plots</div>
+              <div className="tool-tile-label">{tr(lang, 'recMapCart')}</div>
+              <div className="tool-tile-sub tabular">{plots.length} {tr(lang, 'recSavedPlots')}</div>
             </div>
           </button>
           <button type="button" className="tool-tile" onClick={() => onOpenRecords('batwara')}>
             <span className="tool-tile-icon"><FolderKanban size={18} aria-hidden="true" /></span>
             <div>
-              <div className="tool-tile-label">Batwara Projects</div>
-              <div className="tool-tile-sub tabular">{batwaraCount} partitions</div>
+              <div className="tool-tile-label">{tr(lang, 'recBatwara')}</div>
+              <div className="tool-tile-sub tabular">{batwaraCount} {tr(lang, 'recPartitions')}</div>
             </div>
           </button>
           <button type="button" className="tool-tile" onClick={() => onOpenRecords('files')}>
             <span className="tool-tile-icon"><FileText size={18} aria-hidden="true" /></span>
             <div>
-              <div className="tool-tile-label">My Reports &amp; Files</div>
-              <div className="tool-tile-sub tabular">{reportCount} reports · .zmap</div>
+              <div className="tool-tile-label">{tr(lang, 'recReports')}</div>
+              <div className="tool-tile-sub tabular">{reportCount} {tr(lang, 'recReportsSub')}</div>
             </div>
           </button>
           <button type="button" className="tool-tile" onClick={() => onOpenRecords('img2pdf')}>
             <span className="tool-tile-icon"><FileImage size={18} aria-hidden="true" /></span>
             <div>
-              <div className="tool-tile-label">Image to PDF</div>
-              <div className="tool-tile-sub">Merge JPG/PNG/WebP</div>
+              <div className="tool-tile-label">{tr(lang, 'recImg2Pdf')}</div>
+              <div className="tool-tile-sub">{tr(lang, 'recImg2PdfSub')}</div>
             </div>
           </button>
           <button type="button" className="tool-tile" onClick={() => onOpenRecords('history')}>
             <span className="tool-tile-icon"><History size={18} aria-hidden="true" /></span>
             <div>
-              <div className="tool-tile-label">History</div>
-              <div className="tool-tile-sub tabular">{historyCount} entries</div>
+              <div className="tool-tile-label">{tr(lang, 'recHistory')}</div>
+              <div className="tool-tile-sub tabular">{historyCount} {tr(lang, 'recEntries')}</div>
             </div>
           </button>
         </div>
@@ -190,9 +187,9 @@ export function HomeView({
       {plots.length > 0 && (
         <section className="card" style={{ marginTop: 20 }}>
           <div className="card-header">
-            <h2 className="card-title">Quick Plots in Map Cart</h2>
+            <h2 className="card-title">{tr(lang, 'quickPlots')}</h2>
             <button type="button" className="btn btn-sm" onClick={() => onOpenRecords('cart')}>
-              View All
+              {tr(lang, 'viewAll')}
             </button>
           </div>
           <div className="grid-2">
@@ -208,7 +205,7 @@ export function HomeView({
               >
                 <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>{p.name}</div>
                 <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', marginTop: 2 }}>
-                  {formatAreaPrimary(p.areaSqFt, prefs)}
+                  {localizeBreakdown(formatAreaPrimary(p.areaSqFt, prefs), lang)}
                 </div>
                 {p.notes && (
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: 3 }}>{p.notes}</div>

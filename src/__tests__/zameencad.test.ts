@@ -11,6 +11,7 @@ import {
   getActiveLengthUnits,
   getBiharLaggiFactors,
 } from '../data/units';
+import { localizeBreakdown, TRANSLATIONS } from '../data/i18n';
 import { evaluateSafeExpression } from '../utils/calcParser';
 import {
   calcFourSidedPlot,
@@ -23,6 +24,15 @@ import {
   polygonArea2D,
   splitPolygonByShares,
 } from '../utils/geometry';
+import { HEAVY_STORAGE_KEYS, migrateLegacyHeavyStores } from '../utils/idb';
+import { computeScaledDimensions } from '../utils/image';
+import {
+  buildOverlayTransform,
+  clampOverlayOpacity,
+  computeInitialOverlayBounds,
+  normalizeOverlayBounds,
+  normalizeOverlayRotation,
+} from '../utils/nakshaOverlay';
 import { parseBackupPayload, sanitizePreferences } from '../utils/storage';
 
 describe('Bihar Unit Engine', () => {
@@ -223,3 +233,117 @@ describe('Geometry, WGS84 Open vs Closed Distance & Batwara CAD', () => {
     expect(split.areasSqFt[1] / split.areasSqFt[2]).toBeCloseTo(1, 3);
   });
 });
+
+describe('IndexedDB Legacy Migration', () => {
+  it('migrates legacy reports and batwaraProjects from localStorage into IDB and clears heavy keys', async () => {
+    const localMap = new Map<string, string>([
+      [
+        HEAVY_STORAGE_KEYS.reports,
+        JSON.stringify([{ id: 'r1', title: 'Old Report', entries: [], maps: [] }]),
+      ],
+      [
+        HEAVY_STORAGE_KEYS.batwara,
+        JSON.stringify([
+          {
+            id: 'b1',
+            name: 'Old Batwara',
+            polygon: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }],
+            shares: [],
+          },
+        ]),
+      ],
+    ]);
+    const idbMap = new Map<string, unknown>();
+
+    const res = await migrateLegacyHeavyStores({
+      readLocal: (k) => localMap.get(k) ?? null,
+      removeLocal: (k) => { localMap.delete(k); },
+      readIdb: async <T,>(k: string) => idbMap.get(k) as T | undefined,
+      writeIdb: async <T,>(k: string, v: T) => { idbMap.set(k, v); return true; },
+    });
+
+    expect(res.migratedReports).toBe(true);
+    expect(res.migratedBatwara).toBe(true);
+    expect(res.reports).toHaveLength(1);
+    expect(res.batwaraProjects).toHaveLength(1);
+    expect(localMap.has(HEAVY_STORAGE_KEYS.reports)).toBe(false);
+    expect(localMap.has(HEAVY_STORAGE_KEYS.batwara)).toBe(false);
+    expect(idbMap.get(HEAVY_STORAGE_KEYS.reports)).toHaveLength(1);
+  });
+
+  it('does not overwrite non-empty IndexedDB stores with legacy localStorage data', async () => {
+    const localMap = new Map<string, string>([
+      [HEAVY_STORAGE_KEYS.reports, JSON.stringify([{ id: 'old', title: 'Stale', entries: [], maps: [] }])],
+    ]);
+    const idbMap = new Map<string, unknown>([
+      [HEAVY_STORAGE_KEYS.reports, [{ id: 'fresh', title: 'Newer IDB', entries: [], maps: [] }]],
+    ]);
+
+    const res = await migrateLegacyHeavyStores({
+      readLocal: (k) => localMap.get(k) ?? null,
+      removeLocal: (k) => { localMap.delete(k); },
+      readIdb: async <T,>(k: string) => idbMap.get(k) as T | undefined,
+      writeIdb: async <T,>(k: string, v: T) => { idbMap.set(k, v); return true; },
+    });
+
+    expect(res.migratedReports).toBe(false);
+    expect(res.reports[0].id).toBe('fresh');
+    expect(localMap.has(HEAVY_STORAGE_KEYS.reports)).toBe(false);
+  });
+});
+
+describe('Naksha Overlay & Image Scaling Helpers', () => {
+  it('clamps opacity, normalizes rotation, and normalizes swapped SW/NE bounds', () => {
+    expect(clampOverlayOpacity(0.01)).toBe(0.1);
+    expect(clampOverlayOpacity(1.4)).toBe(1);
+    expect(clampOverlayOpacity(0.55)).toBe(0.55);
+
+    expect(normalizeOverlayRotation(190)).toBe(-170);
+    expect(normalizeOverlayRotation(-200)).toBe(160);
+    expect(buildOverlayTransform(45)).toBe('rotate(45deg)');
+
+    const box = normalizeOverlayBounds({ lat: 25.61, lng: 85.15 }, { lat: 25.58, lng: 85.12 });
+    expect(box.south).toBe(25.58);
+    expect(box.north).toBe(25.61);
+    expect(box.west).toBe(85.12);
+    expect(box.east).toBe(85.15);
+  });
+
+  it('fits initial overlay bounds centered inside viewport while preserving aspect ratio', () => {
+    const view = { south: 25.59, north: 25.60, west: 85.13, east: 85.14 };
+    const fitted = computeInitialOverlayBounds(view, 2000, 1000, 0.8);
+    expect(fitted.south).toBeGreaterThan(view.south);
+    expect(fitted.north).toBeLessThan(view.north);
+    expect(fitted.west).toBeGreaterThan(view.west);
+    expect(fitted.east).toBeLessThan(view.east);
+    // Centered
+    expect((fitted.south + fitted.north) / 2).toBeCloseTo(25.595, 5);
+    expect((fitted.west + fitted.east) / 2).toBeCloseTo(85.135, 5);
+  });
+
+  it('scales oversized image dimensions proportionally without upscaling small scans', () => {
+    expect(computeScaledDimensions(4000, 2000, 2000)).toEqual({ width: 2000, height: 1000, resized: true });
+    expect(computeScaledDimensions(1200, 800, 1600)).toEqual({ width: 1200, height: 800, resized: false });
+    expect(computeScaledDimensions(1000, 3000, 1500)).toEqual({ width: 500, height: 1500, resized: true });
+  });
+});
+
+describe('Bilingual English / Hindi i18n Completeness', () => {
+  it('has identical key sets and non-empty strings in EN and HI', () => {
+    const enKeys = Object.keys(TRANSLATIONS.en).sort();
+    const hiKeys = Object.keys(TRANSLATIONS.hi).sort();
+    expect(hiKeys).toEqual(enKeys);
+    for (const k of enKeys) {
+      expect(TRANSLATIONS.en[k].trim().length).toBeGreaterThan(0);
+      expect(TRANSLATIONS.hi[k].trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it('localizes Bihar split breakdowns into Devanagari when lang is hi', () => {
+    expect(localizeBreakdown('1 Bigha, 2 Kattha, 10 Dhur, 14.4 Dhurki', 'hi')).toBe(
+      '1 बीघा, 2 कट्ठा, 10 धुर, 14.4 धुरकी'
+    );
+    expect(localizeBreakdown('1 Kattha, 5 Dhur', 'en')).toBe('1 Kattha, 5 Dhur');
+  });
+});
+

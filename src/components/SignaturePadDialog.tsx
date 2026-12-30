@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import { tr } from '../data/i18n';
+import type { Lang } from '../data/i18n';
 import { AppDialog } from './AppDialog';
 
 interface Props {
   open: boolean;
+  lang: Lang;
   roleLabel: string;
   onClose: () => void;
   onSave: (dataUrl: string) => void;
 }
 
-export function SignaturePadDialog({ open, roleLabel, onClose, onSave }: Props) {
+export function SignaturePadDialog({ open, lang, roleLabel, onClose, onSave }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [drawing, setDrawing] = useState(false);
   const [hasInk, setHasInk] = useState(false);
@@ -47,14 +50,14 @@ export function SignaturePadDialog({ open, roleLabel, onClose, onSave }: Props) 
     <AppDialog
       open={open}
       onClose={onClose}
-      title={`Draw ${roleLabel}`}
+      title={`${tr(lang, 'sigDrawPrefix')} ${roleLabel}`}
       footer={
         <>
           <button type="button" className="btn" onClick={clear}>
-            Clear
+            {tr(lang, 'clear')}
           </button>
           <button type="button" className="btn" onClick={onClose}>
-            Cancel
+            {tr(lang, 'cancel')}
           </button>
           <button
             type="button"
@@ -66,13 +69,13 @@ export function SignaturePadDialog({ open, roleLabel, onClose, onSave }: Props) 
               onClose();
             }}
           >
-            Save Signature
+            {tr(lang, 'sigSave')}
           </button>
         </>
       }
     >
       <p style={{ margin: '0 0 10px', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-        Sign inside the box below using mouse, stylus, or finger.
+        {tr(lang, 'sigHint')}
       </p>
       <canvas
         ref={canvasRef}

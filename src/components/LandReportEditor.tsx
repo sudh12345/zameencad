@@ -11,6 +11,7 @@ import {
   Printer,
   Redo2,
   Save,
+  Share2,
   Trash2,
   Undo2,
   ZoomIn,
@@ -28,6 +29,8 @@ import type {
   UnitPreferences,
 } from '../types';
 import { normalizeSvgVertices } from '../utils/geometry';
+import { compressImageFile } from '../utils/image';
+import { shareOrDownloadFile } from '../utils/share';
 import { escapeXml, makeId } from '../utils/storage';
 import { CompassRose } from './BrandMark';
 import { SignaturePadDialog } from './SignaturePadDialog';
@@ -123,7 +126,6 @@ export function LandReportEditor({
     const updatedMaps = report.maps.map((m) => {
       if (m.id !== selectedMap.id) return m;
       const next: ReportEmbeddedMap = { ...m, ...patch };
-      // Regenerate SVG markup live for vector plot maps
       if (next.vectorSource && next.vectorSource.kind === 'plot') {
         next.svgMarkup = buildVectorSvgMarkup(
           next.vectorSource.points,
@@ -207,45 +209,43 @@ export function LandReportEditor({
     }
     update({ maps: [...report.maps, newMap], entries: nextEntries });
     setSelectedMapId(newMap.id);
-    notify(`Inserted "${plot.name}" into report.`);
+    notify(`${plot.name}`);
   };
 
-  const handleUploadImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        const id = makeId('rmap');
-        update({
-          maps: [
-            ...report.maps,
-            {
-              id,
-              title: file.name,
-              dataUrl: reader.result,
-              strokeWidthMm: defaultStrokeMm,
-              labelScale: 1,
-              fillColor: defaultFillColor,
-              fillOpacity: defaultFillOpacity,
-              hatchAngle: 45,
-              widthPct: 100,
-            },
-          ],
-        });
-        setSelectedMapId(id);
-        notify(`Attached image "${file.name}".`);
-      }
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, 1600, 0.82, 'jpeg');
+      const id = makeId('rmap');
+      update({
+        maps: [
+          ...report.maps,
+          {
+            id,
+            title: file.name,
+            dataUrl: compressed.dataUrl,
+            strokeWidthMm: defaultStrokeMm,
+            labelScale: 1,
+            fillColor: defaultFillColor,
+            fillOpacity: defaultFillOpacity,
+            hatchAngle: 45,
+            widthPct: 100,
+          },
+        ],
+      });
+      setSelectedMapId(id);
+      notify(tr(lang, 'repImageAttached'));
+    } catch {
+      notify(tr(lang, 'repImageErr'));
+    }
   };
 
-  const exportPdf = async () => {
+  const buildPdfBlob = async (): Promise<{ blob: Blob; filename: string } | null> => {
     const node = paperRef.current;
-    if (!node) return;
+    if (!node) return null;
     const prevTransform = node.style.transform;
-    setExporting(true);
     try {
       node.style.transform = 'none';
       const canvas = await html2canvas(node, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
@@ -261,12 +261,45 @@ export function LandReportEditor({
       const iw = canvas.width * ratio;
       const ih = canvas.height * ratio;
       pdf.addImage(imgData, 'PNG', (pw - iw) / 2, 0, iw, ih);
-      pdf.save(`${report.title.replaceAll(/\s+/g, '_') || 'land_report'}.pdf`);
-      notify('Exported A4 Land Report PDF.');
-    } catch {
-      notify('PDF export failed — try Print → Save as PDF.');
+      const filename = `${report.title.replaceAll(/\s+/g, '_') || 'land_report'}.pdf`;
+      return { blob: pdf.output('blob'), filename };
     } finally {
       node.style.transform = prevTransform;
+    }
+  };
+
+  const exportPdf = async () => {
+    setExporting(true);
+    try {
+      const built = await buildPdfBlob();
+      if (!built) return;
+      const url = URL.createObjectURL(built.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = built.filename;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      notify(tr(lang, 'repPdfOk'));
+    } catch {
+      notify(tr(lang, 'repPdfErr'));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const sharePdf = async () => {
+    setExporting(true);
+    try {
+      const built = await buildPdfBlob();
+      if (!built) return;
+      const outcome = await shareOrDownloadFile(built.blob, built.filename, report.title || tr(lang, 'landReport'));
+      if (outcome === 'shared') notify(tr(lang, 'sharedOk'));
+      else if (outcome === 'downloaded') notify(tr(lang, 'downloadedOk'));
+    } catch {
+      notify(tr(lang, 'repPdfErr'));
+    } finally {
       setExporting(false);
     }
   };
@@ -283,9 +316,9 @@ export function LandReportEditor({
       a.href = canvas.toDataURL('image/png');
       a.download = `${report.title.replaceAll(/\s+/g, '_') || 'land_report'}.png`;
       a.click();
-      notify('Exported Land Report PNG.');
+      notify(tr(lang, 'repPngOk'));
     } catch {
-      notify('PNG export failed.');
+      notify(tr(lang, 'repPngErr'));
     } finally {
       node.style.transform = prevTransform;
       setExporting(false);
@@ -317,7 +350,13 @@ export function LandReportEditor({
               aria-selected={ribbonTab === t}
               onClick={() => setRibbonTab(t)}
             >
-              {t === 'home' ? 'Home' : t === 'insert' ? 'Insert' : t === 'map' ? 'Map Editing' : 'Page'}
+              {t === 'home'
+                ? tr(lang, 'repTabHome')
+                : t === 'insert'
+                  ? tr(lang, 'repTabInsert')
+                  : t === 'map'
+                    ? tr(lang, 'repTabMap')
+                    : tr(lang, 'repTabPage')}
             </button>
           ))}
         </div>
@@ -328,10 +367,10 @@ export function LandReportEditor({
             style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.3)', minBlockSize: 28, padding: '2px 8px' }}
             onClick={() => {
               onSaveReport(report);
-              notify('Report saved to My Reports.');
+              notify(tr(lang, 'repSavedOk'));
             }}
           >
-            <Save size={13} aria-hidden="true" /> Save
+            <Save size={13} aria-hidden="true" /> {tr(lang, 'save')}
           </button>
           <button
             type="button"
@@ -340,7 +379,7 @@ export function LandReportEditor({
             disabled={exporting}
             onClick={exportPdf}
           >
-            <Download size={13} aria-hidden="true" /> {exporting ? 'Exporting…' : 'PDF'}
+            <Download size={13} aria-hidden="true" /> {exporting ? tr(lang, 'exporting') : tr(lang, 'pdf')}
           </button>
           <button
             type="button"
@@ -349,14 +388,23 @@ export function LandReportEditor({
             style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.3)', minBlockSize: 28, padding: '2px 8px' }}
             onClick={exportPng}
           >
-            PNG
+            {tr(lang, 'png')}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={exporting}
+            style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.3)', minBlockSize: 28, padding: '2px 8px' }}
+            onClick={sharePdf}
+          >
+            <Share2 size={13} aria-hidden="true" /> {tr(lang, 'share')}
           </button>
           <button
             type="button"
             className="btn btn-sm"
             style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.3)', minBlockSize: 28, padding: '2px 8px' }}
             onClick={() => window.print()}
-            aria-label="Print report"
+            aria-label={tr(lang, 'print')}
           >
             <Printer size={13} aria-hidden="true" />
           </button>
@@ -368,15 +416,15 @@ export function LandReportEditor({
           <>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
-                <button type="button" className="btn btn-icon btn-sm" onClick={handleUndo} disabled={undoStack.length === 0} title="Undo" aria-label="Undo"><Undo2 size={14} /></button>
-                <button type="button" className="btn btn-icon btn-sm" onClick={handleRedo} disabled={redoStack.length === 0} title="Redo" aria-label="Redo"><Redo2 size={14} /></button>
+                <button type="button" className="btn btn-icon btn-sm" onClick={handleUndo} disabled={undoStack.length === 0} title={tr(lang, 'undo')} aria-label={tr(lang, 'undo')}><Undo2 size={14} /></button>
+                <button type="button" className="btn btn-icon btn-sm" onClick={handleRedo} disabled={redoStack.length === 0} title={tr(lang, 'redo')} aria-label={tr(lang, 'redo')}><Redo2 size={14} /></button>
               </div>
-              <span className="ribbon-group-label">History</span>
+              <span className="ribbon-group-label">{tr(lang, 'repHistory')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
-                <select aria-label="Report font" className="select" style={{ width: 'auto', minBlockSize: 32, padding: '3px 8px', fontSize: '0.82rem' }} value={report.fontFamily} onChange={(e) => update({ fontFamily: e.target.value as ReportDocument['fontFamily'] })}>
-                  <option value="sans">Sans (English + Hindi)</option>
+                <select aria-label={tr(lang, 'repFont')} className="select" style={{ width: 'auto', minBlockSize: 32, padding: '3px 8px', fontSize: '0.82rem' }} value={report.fontFamily} onChange={(e) => update({ fontFamily: e.target.value as ReportDocument['fontFamily'] })}>
+                  <option value="sans">Sans (EN + हिन्दी)</option>
                   <option value="devanagari">Devanagari</option>
                   <option value="mono">Monospace</option>
                 </select>
@@ -384,13 +432,13 @@ export function LandReportEditor({
                   {[11, 12, 13, 14, 15, 16].map((sz) => <option key={sz} value={sz}>{sz} pt</option>)}
                 </select>
               </div>
-              <span className="ribbon-group-label">Font</span>
+              <span className="ribbon-group-label">{tr(lang, 'repFont')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
-                <button type="button" className="btn btn-sm" onClick={addEntry}><Plus size={13} /> Add Plot Row</button>
+                <button type="button" className="btn btn-sm" onClick={addEntry}><Plus size={13} /> {tr(lang, 'repAddRow')}</button>
               </div>
-              <span className="ribbon-group-label">Table</span>
+              <span className="ribbon-group-label">{tr(lang, 'repTable')}</span>
             </div>
           </>
         )}
@@ -400,7 +448,7 @@ export function LandReportEditor({
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
                 <select
-                  aria-label="Insert plot from Map Cart"
+                  aria-label={tr(lang, 'repInsertFromCart')}
                   className="select"
                   style={{ width: 'auto', minBlockSize: 32, padding: '3px 8px', fontSize: '0.82rem' }}
                   defaultValue=""
@@ -410,28 +458,28 @@ export function LandReportEditor({
                     e.target.value = '';
                   }}
                 >
-                  <option value="">Insert from Map Cart…</option>
+                  <option value="">{tr(lang, 'repInsertFromCart')}</option>
                   {savedPlots.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               </div>
-              <span className="ribbon-group-label">Saved Maps</span>
+              <span className="ribbon-group-label">{tr(lang, 'repSavedMaps')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
                 <button type="button" className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
-                  <ImagePlus size={14} /> Upload Map Scan
+                  <ImagePlus size={14} /> {tr(lang, 'repUploadScan')}
                 </button>
                 <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={handleUploadImage} />
               </div>
-              <span className="ribbon-group-label">Image</span>
+              <span className="ribbon-group-label">{tr(lang, 'repImage')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
-                <button type="button" className="btn btn-sm" onClick={() => setSignRole('seller')}><PenTool size={13} /> Seller Sign</button>
-                <button type="button" className="btn btn-sm" onClick={() => setSignRole('buyer')}><PenTool size={13} /> Buyer Sign</button>
-                <button type="button" className="btn btn-sm" onClick={() => setSignRole('surveyor')}><PenTool size={13} /> Amin Sign</button>
+                <button type="button" className="btn btn-sm" onClick={() => setSignRole('seller')}><PenTool size={13} /> {tr(lang, 'repSellerBtn')}</button>
+                <button type="button" className="btn btn-sm" onClick={() => setSignRole('buyer')}><PenTool size={13} /> {tr(lang, 'repBuyerBtn')}</button>
+                <button type="button" className="btn btn-sm" onClick={() => setSignRole('surveyor')}><PenTool size={13} /> {tr(lang, 'repAminBtn')}</button>
               </div>
-              <span className="ribbon-group-label">Signatures</span>
+              <span className="ribbon-group-label">{tr(lang, 'repSignatures')}</span>
             </div>
           </>
         )}
@@ -440,19 +488,19 @@ export function LandReportEditor({
           <>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
-                <span className="badge">{selectedMap ? `Editing: ${selectedMap.title.slice(0, 22)}` : 'Default for new maps'}</span>
+                <span className="badge">{selectedMap ? `${tr(lang, 'repEditingMap')}: ${selectedMap.title.slice(0, 20)}` : tr(lang, 'repDefaultMaps')}</span>
                 {selectedMap && (
                   <button type="button" className="btn btn-sm" onClick={() => setSelectedMapId(null)}>
-                    Clear
+                    {tr(lang, 'clear')}
                   </button>
                 )}
               </div>
-              <span className="ribbon-group-label">Target</span>
+              <span className="ribbon-group-label">{tr(lang, 'repTarget')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
                 <label className="row" style={{ fontSize: '0.8rem', gap: 5 }}>
-                  Boundary:
+                  {tr(lang, 'repBoundary')}:
                   <input
                     type="range"
                     min="0.2"
@@ -465,19 +513,19 @@ export function LandReportEditor({
                   <span className="mono">{activeStrokeMm.toFixed(2)} mm</span>
                 </label>
               </div>
-              <span className="ribbon-group-label">Stroke</span>
+              <span className="ribbon-group-label">{tr(lang, 'repStroke')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
                 <input
                   type="color"
-                  aria-label="Map highlight tint"
+                  aria-label={tr(lang, 'repFillTint')}
                   value={activeFillColor}
                   onChange={(e) => updateSelectedMap({ fillColor: e.target.value })}
                   style={{ width: 32, height: 30, border: 0, padding: 0, background: 'transparent' }}
                 />
                 <label className="row" style={{ fontSize: '0.8rem', gap: 5 }}>
-                  Opacity:
+                  {tr(lang, 'repOpacity')}:
                   <input
                     type="range"
                     min="0.08"
@@ -489,12 +537,12 @@ export function LandReportEditor({
                   />
                 </label>
               </div>
-              <span className="ribbon-group-label">Fill / Tint</span>
+              <span className="ribbon-group-label">{tr(lang, 'repFillTint')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
                 <label className="row" style={{ fontSize: '0.8rem', gap: 5 }}>
-                  Width:
+                  {tr(lang, 'repWidth')}:
                   <input
                     type="range"
                     min="40"
@@ -508,7 +556,7 @@ export function LandReportEditor({
                   <span className="mono">{activeWidthPct}%</span>
                 </label>
               </div>
-              <span className="ribbon-group-label">Size</span>
+              <span className="ribbon-group-label">{tr(lang, 'repSize')}</span>
             </div>
           </>
         )}
@@ -518,8 +566,8 @@ export function LandReportEditor({
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
                 <div className="segmented">
-                  <button type="button" className="seg-btn" style={{ padding: '4px 10px', fontSize: '0.8rem' }} aria-pressed={report.orientation === 'portrait'} onClick={() => update({ orientation: 'portrait' })}>Portrait</button>
-                  <button type="button" className="seg-btn" style={{ padding: '4px 10px', fontSize: '0.8rem' }} aria-pressed={report.orientation === 'landscape'} onClick={() => update({ orientation: 'landscape' })}>Landscape</button>
+                  <button type="button" className="seg-btn" style={{ padding: '4px 10px', fontSize: '0.8rem' }} aria-pressed={report.orientation === 'portrait'} onClick={() => update({ orientation: 'portrait' })}>{tr(lang, 'repPortrait')}</button>
+                  <button type="button" className="seg-btn" style={{ padding: '4px 10px', fontSize: '0.8rem' }} aria-pressed={report.orientation === 'landscape'} onClick={() => update({ orientation: 'landscape' })}>{tr(lang, 'repLandscape')}</button>
                 </div>
               </div>
               <span className="ribbon-group-label">A4 210×297 mm</span>
@@ -532,7 +580,7 @@ export function LandReportEditor({
                   </button>
                 ))}
               </div>
-              <span className="ribbon-group-label">Page Style</span>
+              <span className="ribbon-group-label">{tr(lang, 'repPageStyle')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
@@ -540,15 +588,15 @@ export function LandReportEditor({
                 <span className="mono" style={{ fontSize: '0.8rem', minWidth: 40, textAlign: 'center' }}>{zoomPct}%</span>
                 <button type="button" className="btn btn-icon btn-sm" onClick={() => setZoomPct((z) => Math.min(130, z + 10))} aria-label="Zoom in"><ZoomIn size={14} /></button>
               </div>
-              <span className="ribbon-group-label">Zoom</span>
+              <span className="ribbon-group-label">{tr(lang, 'repZoom')}</span>
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
                 <button type="button" className="btn btn-sm" onClick={() => setRibbonAtBottom((b) => !b)}>
-                  <ArrowDownToLine size={13} /> {ribbonAtBottom ? 'Ribbon Top' : 'Ribbon Bottom'}
+                  <ArrowDownToLine size={13} /> {ribbonAtBottom ? tr(lang, 'repRibbonTop') : tr(lang, 'repRibbonBottom')}
                 </button>
               </div>
-              <span className="ribbon-group-label">Layout</span>
+              <span className="ribbon-group-label">{tr(lang, 'repLayout')}</span>
             </div>
           </>
         )}
@@ -560,8 +608,8 @@ export function LandReportEditor({
     <div>
       <div className="page-header no-print">
         <div>
-          <h1>{tr(lang, 'landReport')} Editor</h1>
-          <p>Click any embedded map to customize its stroke, tint, opacity, and width from the Map Editing tab.</p>
+          <h1>{tr(lang, 'repEditorTitle')}</h1>
+          <p>{tr(lang, 'repEditorDesc')}</p>
         </div>
         <button
           type="button"
@@ -570,7 +618,7 @@ export function LandReportEditor({
             setSelectedMapId(null);
             update({
               id: makeId('rpt'),
-              title: 'New Bihar Land Report',
+              title: lang === 'hi' ? 'नई बिहार भूमि रिपोर्ट' : 'New Bihar Land Report',
               mouza: '',
               khataNo: '',
               plotNo: '',
@@ -586,7 +634,7 @@ export function LandReportEditor({
             });
           }}
         >
-          <FilePlus2 size={14} aria-hidden="true" /> New Blank Report
+          <FilePlus2 size={14} aria-hidden="true" /> {tr(lang, 'repNewBlank')}
         </button>
       </div>
 
@@ -617,33 +665,33 @@ export function LandReportEditor({
                 color: '#103c2c',
               }}
             />
-            <div style={{ fontSize: '0.78em', color: '#4d6359' }}>ZameenCAD Bihar Draft Survey Sheet</div>
+            <div style={{ fontSize: '0.78em', color: '#4d6359' }}>{tr(lang, 'repDraftSheet')}</div>
           </div>
 
           <div className="a4-meta-grid">
             <div className="a4-kv">
               <strong>{tr(lang, 'mouza')}:</strong>
-              <input value={report.mouza} placeholder="Village / Mouza" onChange={(e) => update({ mouza: e.target.value })} />
+              <input value={report.mouza} placeholder={tr(lang, 'mouza')} onChange={(e) => update({ mouza: e.target.value })} />
               <strong>{tr(lang, 'khataNo')}:</strong>
-              <input value={report.khataNo} placeholder="e.g. 142" onChange={(e) => update({ khataNo: e.target.value })} />
+              <input value={report.khataNo} placeholder="142" onChange={(e) => update({ khataNo: e.target.value })} />
               <strong>{tr(lang, 'plotNo')}:</strong>
-              <input value={report.plotNo} placeholder="e.g. 3118" onChange={(e) => update({ plotNo: e.target.value })} />
+              <input value={report.plotNo} placeholder="3118" onChange={(e) => update({ plotNo: e.target.value })} />
               <strong>{tr(lang, 'thanaAnchal')}:</strong>
-              <input value={report.thanaAnchal} placeholder="Anchal / Circle" onChange={(e) => update({ thanaAnchal: e.target.value })} />
+              <input value={report.thanaAnchal} placeholder={tr(lang, 'thanaAnchal')} onChange={(e) => update({ thanaAnchal: e.target.value })} />
               <strong>{tr(lang, 'district')}:</strong>
-              <input value={report.district} placeholder="District" onChange={(e) => update({ district: e.target.value })} />
+              <input value={report.district} placeholder={tr(lang, 'district')} onChange={(e) => update({ district: e.target.value })} />
             </div>
 
             <div className="a4-kv">
               <strong>{tr(lang, 'north')}:</strong>
-              <input value={report.north} placeholder="Boundary North" onChange={(e) => update({ north: e.target.value })} />
+              <input value={report.north} placeholder={tr(lang, 'north')} onChange={(e) => update({ north: e.target.value })} />
               <strong>{tr(lang, 'south')}:</strong>
-              <input value={report.south} placeholder="Boundary South" onChange={(e) => update({ south: e.target.value })} />
+              <input value={report.south} placeholder={tr(lang, 'south')} onChange={(e) => update({ south: e.target.value })} />
               <strong>{tr(lang, 'east')}:</strong>
-              <input value={report.east} placeholder="Boundary East" onChange={(e) => update({ east: e.target.value })} />
+              <input value={report.east} placeholder={tr(lang, 'east')} onChange={(e) => update({ east: e.target.value })} />
               <strong>{tr(lang, 'west')}:</strong>
-              <input value={report.west} placeholder="Boundary West" onChange={(e) => update({ west: e.target.value })} />
-              <strong>Date:</strong>
+              <input value={report.west} placeholder={tr(lang, 'west')} onChange={(e) => update({ west: e.target.value })} />
+              <strong>{tr(lang, 'date')}:</strong>
               <input value={report.reportDate} onChange={(e) => update({ reportDate: e.target.value })} />
             </div>
 
@@ -658,7 +706,7 @@ export function LandReportEditor({
                 <th>{tr(lang, 'khataNo')}</th>
                 <th>{tr(lang, 'plotNo')}</th>
                 <th>{tr(lang, 'rakba')}</th>
-                <th>Owner / Share</th>
+                <th>{tr(lang, 'ownerShare')}</th>
                 <th style={{ width: 68 }}>{tr(lang, 'symbol')}</th>
                 <th className="no-print" style={{ width: 42 }} />
               </tr>
@@ -683,7 +731,7 @@ export function LandReportEditor({
                     {report.entries.length > 1 && (
                       <button
                         type="button"
-                        aria-label="Delete row"
+                        aria-label={tr(lang, 'delete')}
                         onClick={() => update({ entries: report.entries.filter((r) => r.id !== row.id) })}
                         style={{ border: 0, background: 'transparent', color: 'var(--danger)', padding: 2 }}
                       >
@@ -730,7 +778,7 @@ export function LandReportEditor({
                       <button
                         type="button"
                         className="no-print"
-                        aria-label={`Remove ${m.title}`}
+                        aria-label={`${tr(lang, 'remove')} ${m.title}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (selectedMapId === m.id) setSelectedMapId(null);
@@ -760,10 +808,10 @@ export function LandReportEditor({
           )}
 
           <div>
-            <strong style={{ fontSize: '0.82em', display: 'block', marginBottom: 3 }}>Remarks / Measurement Notes</strong>
+            <strong style={{ fontSize: '0.82em', display: 'block', marginBottom: 3 }}>{tr(lang, 'repRemarks')}</strong>
             <textarea
               value={report.notes}
-              placeholder="Optional site remarks, laggi used, diagonal check, or partition notes…"
+              placeholder={tr(lang, 'repRemarksPh')}
               onChange={(e) => update({ notes: e.target.value })}
               style={{
                 width: '100%',
@@ -786,16 +834,15 @@ export function LandReportEditor({
                 className="a4-sign-line"
                 style={{ border: 0, borderBottom: '1px solid #243830', background: 'transparent', width: '100%' }}
                 onClick={() => setSignRole('seller')}
-                title="Click to draw signature"
               >
                 {report.signatures.seller ? (
-                  <img src={report.signatures.seller} alt="Seller signature" />
+                  <img src={report.signatures.seller} alt={tr(lang, 'sellerSign')} />
                 ) : (
-                  <span className="no-print" style={{ fontSize: '0.75em', color: '#789085' }}>Click to sign</span>
+                  <span className="no-print" style={{ fontSize: '0.75em', color: '#789085' }}>{tr(lang, 'repClickToSign')}</span>
                 )}
               </button>
               <strong>{tr(lang, 'sellerSign')}</strong>
-              <input value={report.sellerName} placeholder="Name" onChange={(e) => update({ sellerName: e.target.value })} style={{ border: 0, fontSize: '0.9em', background: 'transparent' }} />
+              <input value={report.sellerName} placeholder={tr(lang, 'name')} onChange={(e) => update({ sellerName: e.target.value })} style={{ border: 0, fontSize: '0.9em', background: 'transparent' }} />
             </div>
 
             <div className="a4-sign-box">
@@ -804,16 +851,15 @@ export function LandReportEditor({
                 className="a4-sign-line"
                 style={{ border: 0, borderBottom: '1px solid #243830', background: 'transparent', width: '100%' }}
                 onClick={() => setSignRole('buyer')}
-                title="Click to draw signature"
               >
                 {report.signatures.buyer ? (
-                  <img src={report.signatures.buyer} alt="Buyer signature" />
+                  <img src={report.signatures.buyer} alt={tr(lang, 'buyerSign')} />
                 ) : (
-                  <span className="no-print" style={{ fontSize: '0.75em', color: '#789085' }}>Click to sign</span>
+                  <span className="no-print" style={{ fontSize: '0.75em', color: '#789085' }}>{tr(lang, 'repClickToSign')}</span>
                 )}
               </button>
               <strong>{tr(lang, 'buyerSign')}</strong>
-              <input value={report.buyerName} placeholder="Name" onChange={(e) => update({ buyerName: e.target.value })} style={{ border: 0, fontSize: '0.9em', background: 'transparent' }} />
+              <input value={report.buyerName} placeholder={tr(lang, 'name')} onChange={(e) => update({ buyerName: e.target.value })} style={{ border: 0, fontSize: '0.9em', background: 'transparent' }} />
             </div>
 
             <div className="a4-sign-box">
@@ -822,17 +868,16 @@ export function LandReportEditor({
                 className="a4-sign-line"
                 style={{ border: 0, borderBottom: '1px solid #243830', background: 'transparent', width: '100%' }}
                 onClick={() => setSignRole('surveyor')}
-                title="Click to draw signature"
               >
                 {report.signatures.surveyor ? (
-                  <img src={report.signatures.surveyor} alt="Surveyor signature" />
+                  <img src={report.signatures.surveyor} alt={tr(lang, 'surveyorSign')} />
                 ) : (
-                  <span className="no-print" style={{ fontSize: '0.75em', color: '#789085' }}>Click to sign</span>
+                  <span className="no-print" style={{ fontSize: '0.75em', color: '#789085' }}>{tr(lang, 'repClickToSign')}</span>
                 )}
               </button>
               <strong>{tr(lang, 'surveyorSign')}</strong>
-              <input value={report.surveyorName} placeholder="Amin / Surveyor Name" onChange={(e) => update({ surveyorName: e.target.value })} style={{ border: 0, fontSize: '0.9em', background: 'transparent' }} />
-              <input value={report.surveyorMobile} placeholder="Mobile No" onChange={(e) => update({ surveyorMobile: e.target.value })} style={{ border: 0, fontSize: '0.86em', background: 'transparent' }} />
+              <input value={report.surveyorName} placeholder={tr(lang, 'repSurveyorNamePh')} onChange={(e) => update({ surveyorName: e.target.value })} style={{ border: 0, fontSize: '0.9em', background: 'transparent' }} />
+              <input value={report.surveyorMobile} placeholder={tr(lang, 'repMobilePh')} onChange={(e) => update({ surveyorMobile: e.target.value })} style={{ border: 0, fontSize: '0.86em', background: 'transparent' }} />
             </div>
           </div>
 
@@ -844,12 +889,19 @@ export function LandReportEditor({
 
       <SignaturePadDialog
         open={signRole !== null}
-        roleLabel={signRole === 'seller' ? 'Seller Signature' : signRole === 'buyer' ? 'Buyer Signature' : 'Surveyor / Amin Signature'}
+        lang={lang}
+        roleLabel={
+          signRole === 'seller'
+            ? tr(lang, 'sellerSign')
+            : signRole === 'buyer'
+              ? tr(lang, 'buyerSign')
+              : tr(lang, 'surveyorSign')
+        }
         onClose={() => setSignRole(null)}
         onSave={(dataUrl) => {
           if (!signRole) return;
           update({ signatures: { ...report.signatures, [signRole]: dataUrl } });
-          notify('Signature applied to Land Report.');
+          notify(tr(lang, 'repSignApplied'));
         }}
       />
     </div>
