@@ -1,51 +1,53 @@
-# ZameenCAD
+# ZameenCAD Bihar
 
-Offline-first Progressive Web App (PWA) for Indian land measurement, regional unit conversion, satellite polygon plotting, CAD-style **Batwara** land division, and printable A4 land reports.
+Offline-first **Bihar** land measurement Progressive Web App (PWA) featuring district **Laggi & Kattha** presets, geometry calculators, satellite polygon plotting, CAD-style **Batwara** land division, and printable A4 land reports.
 
-> **Disclaimer:** All outputs are provisional estimates for planning and educational use only — not a legally binding cadastral survey. Verify laggi, boundaries, and records with your local Amin or state revenue portal.
+> **Disclaimer:** All outputs are provisional estimates for planning and educational use only — not a legally binding cadastral survey. Verify laggi, boundaries, and Jamabandi records with your local Amin or the Bihar Bhumi portal.
 
 ## Features
 
-- **Regional Unit Engine (13 Presets + Custom Units)**
-  - `Bihar` (`4–9` hath Laggi presets + custom Laggi `1–20` hath), `Assam`, `Uttar Pradesh`, `Jharkhand`, `West Bengal`, `Rajasthan`, `Madhya Pradesh`, `Punjab / Haryana`, `Maharashtra`, `Gujarat`, `Odisha`, `Tamil Nadu / Kerala / Karnataka`, and `Global / Metric`.
-  - Carry-over **Split Mode** (`Bigha → Kattha → Dhur → Dhurki`, `Bigha → Katha → Lecha`, `Bigha → Biswa → Biswansi`, etc.) so rounded results never show `20 Dhur` or `20 Kattha`.
-  - Survey length units including Gunter's `Jarib` (`66 ft`), `Kadi` (`0.66 ft`), `Hath` (`1.5 ft`), dynamic `Laggi`, `ft`, `m`, `yard`, `in`, and `cm`.
-  - Custom measuring unit and custom area unit builders.
-- **Geometry Area Calculators**
-  - Multi-shape generator with live scaled SVG diagrams for **Heron's Triangle**, **4-Sided + Diagonal (`AC`/`BD`)**, **Parallel Plot (Amin method)** with skew warning, **Right Triangle**, **Square**, and **Rectangle**.
-- **Land Calculator (`Simple` & `Units`)**
-  - Safe recursive-descent math parser (no `eval()`) supporting `+`, `-`, `×`, `÷`, `%`, parentheses, and `√`.
-  - Chained regional multi-unit addition/subtraction with `Tab` cycling.
+- **Bihar-Only Unit Engine (`src/data/units.ts`)**
+  - **Popular District / Belt Standards**: `5.5 Hath` Patna/Bihar (`1,361.25 sq.ft`), `1,760 sq.ft` Mithila/Darbhanga/Madhubani, `1,900 sq.ft` Tirhut/Muzaffarpur/Vaishali, `6 Hath` Bhojpur/Saran/Siwan (`1,620 sq.ft`), `5 Hath` Seemanchal/Kosi (`1,125 sq.ft`), `4 Hath` small pockets (`720 sq.ft`).
+  - **Exact Laggi Formula Ladder** (`(hath × 1.5)² × 20`): `4.5`, `6.25`, `6.5`, `7`, `7.5`, `8`, `8.5`, `9` Hath.
+  - **Dual Custom Overrides**: Custom Laggi (`1–20` Hath) or Custom Kattha (`100–20,000` sq.ft). Setting one clears the other.
+  - **Bihar Area Units**: `Bigha`, `Kattha`, `Dhur`, `Dhurki`, `Furki` (`1/20 Dhurki`), `Kanwa` (`1/16 Kattha`), `Dismil` (`435.6 sq.ft`), `Acre`, `Hectare`, `Are`, `Sq.ft`, `Sq.Mtr`, `Sq.Yd`, `Sq.Kadi`.
+  - **Bihar Survey Length Units**: `ft`, `Kadi` (`0.66 ft`), `Jarib` (`66 ft`), `Hath` (`1.5 ft`), dynamic `Laggi`, `Bitta` (`0.75 ft`), `Yard`, `m`, `in`, `cm`.
+  - Carry-over **Split Mode** (`Bigha → Kattha → Dhur → Dhurki`) guaranteeing zero `"20 Dhur"` or `"20 Kattha"` rounding artifacts.
+- **Geometry Area Calculators & Land Calculator**
+  - Multi-shape generator with scaled SVG diagrams for Heron's Triangle, 4-Sided + Diagonal (`AC`/`BD`), Parallel Plot (Amin method with skew warning), Right Triangle, Square, and Rectangle.
+  - Safe recursive-descent `Simple` calculator (no `eval()`) and chained Bihar `Units` arithmetic.
 - **Satellite Map Measure (Leaflet + Esri ArcGIS World Imagery)**
-  - Satellite, Hybrid labels, and OpenStreetMap Street layer switcher.
-  - Nominatim location search, live GPS accuracy indicator (`±10 m` warning), draggable corner pins, edge distance labels (`ft`/`m`/`kadi`), WGS84 ellipsoidal tangent-plane polygon math, bowtie self-intersection guard, and undo/redo.
+  - Open-path distance measurement (`openPathM` / `openPathFt`) separate from closed-loop polygon perimeter.
+  - WGS84 ellipsoidal tangent-plane math, bowtie self-intersection guard, draggable corner pins, GPS accuracy warning (`±10 m`), undo/redo, and Nominatim search.
 - **Batwara CAD (Land Division)**
-  - Interactive SVG canvas with snap grid, draggable vertices, cut angle slider (`0°–180°`), `Equal` / `Ratio` / `Percent` share modes, optional road/passage strip, Sutherland-Hodgman half-plane clipping with binary-search area equalization, SVG/PNG export, and send-to-report.
+  - Frozen SVG drag transform snapshot during vertex drag, concave polygon warning (`isPolygonConvex()`), cut angle slider (`0°–180°`), `Equal` / `Ratio` / `Percent` modes, optional road/passage strip, reopenable saved projects, and safe SVG/PNG export.
 - **A4 Land Report Editor & Signatures**
-  - 4-tab ribbon (`Home`, `Insert`, `Map Editing`, `Page`), portrait/landscape A4 paper (`Blank` / `Bordered` / `Grid`), editable `Mouza`/`Khata`/`Khesra`/`Chauhaddi` fields, compass rose SVG, legend table, canvas signature pad (Seller, Buyer, Surveyor/Amin), print stylesheet, and client-side PDF/PNG export.
-- **Records & Offline Utilities**
-  - Local `localStorage` persistence for `Map Cart`, `Batwara Projects`, `My Reports`, and `History`.
-  - Portable `.zmap.json` backup export/import and offline `Image to PDF` merger.
-  - Bilingual English / Hindi (`हिन्दी`) toggle.
+  - Click any embedded map to customize stroke width, tint, opacity, and width from the `Map Editing` ribbon tab.
+  - Canvas signature pad, `Mouza`/`Khata`/`Khesra`/`Chauhaddi` fields, compass rose SVG, print stylesheet, and `jsPDF` + `html2canvas` PDF/PNG export.
+- **Offline PWA & Utilities**
+  - Service worker (`public/sw.js`, `zameencad-bihar-v2`) with network-first HTML navigation and cache-first hashed `/assets/*` bundles.
+  - Validated `.zmap.json` backup export/import, `QuotaExceededError` handling, `Image to PDF` with WebP/non-JPEG canvas conversion, and persisted English / Hindi (`हिन्दी`) preference.
 
-## Local Development
+## Development & Verification
+
+Requires Node `^20.19.0 || >=22.12.0`.
 
 ```bash
 npm install
 npm run dev
 ```
 
-Build for production:
+Checks and production build:
 
 ```bash
 npx tsc -b --noEmit
+npm run lint
+npm test
 npm run build
-npm run preview
 ```
 
 ## Tech Stack
 
-- **React 19** + **TypeScript** + **Vite** + Vanilla CSS design tokens
+- **React 19** + **TypeScript** + **Vite** + Vanilla CSS
 - **Leaflet** (Esri ArcGIS World Imagery, OpenStreetMap)
-- **lucide-react**, **jsPDF**, **html2canvas**
-- Web App Manifest + offline Service Worker (`public/sw.js`)
+- **lucide-react**, **jsPDF**, **html2canvas**, **Vitest**, **oxlint**

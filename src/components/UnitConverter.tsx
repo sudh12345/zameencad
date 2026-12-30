@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { Copy, SlidersHorizontal } from 'lucide-react';
 import {
+  BIHAR_UNIT_STANDARDS,
   EXACT_CONSTANTS,
   formatNumber,
   formatSplitBreakdown,
   getActiveAreaUnits,
+  getActiveBiharFactors,
   getActiveLengthUnits,
-  getEffectiveLaggiHath,
-  getStatePreset,
+  getActiveStandardLabel,
 } from '../data/units';
 import type { UnitPreferences } from '../types';
 
@@ -22,10 +23,11 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
   const [tab, setTab] = useState<'area' | 'length'>('area');
   const [sourceAreaId, setSourceAreaId] = useState<string>('dismil');
   const [sourceLengthId, setSourceLengthId] = useState<string>('kadi');
-  const [rawInput, setRawInput] = useState<string>('10');
+  const [rawInput, setRawInput] = useState<string>('4.8');
 
-  const preset = getStatePreset(prefs.stateId);
-  const laggi = getEffectiveLaggiHath(prefs);
+  const popularStandards = BIHAR_UNIT_STANDARDS.filter((s) => s.group === 'popular');
+  const ladderStandards = BIHAR_UNIT_STANDARDS.filter((s) => s.group === 'ladder');
+  const factors = getActiveBiharFactors(prefs);
   const areaUnits = getActiveAreaUnits(prefs);
   const lengthUnits = getActiveLengthUnits(prefs);
 
@@ -41,7 +43,7 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
   const copySummary = async () => {
     const text =
       tab === 'area'
-        ? `${safeVal} ${activeAreaUnit.label} (${preset.name}) = ${formatSplitBreakdown(baseSqFt, prefs)} | ${formatNumber(baseSqFt, 2)} Sq.ft`
+        ? `${safeVal} ${activeAreaUnit.label} [${getActiveStandardLabel(prefs)}] = ${formatSplitBreakdown(baseSqFt, prefs)} | ${formatNumber(baseSqFt, 2)} Sq.ft`
         : `${safeVal} ${activeLengthUnit.label} = ${formatNumber(baseFt, 3)} ft | ${formatNumber(baseFt / EXACT_CONSTANTS.FT_PER_M, 3)} m | ${formatNumber(baseFt / EXACT_CONSTANTS.FT_PER_KADI, 2)} kadi`;
     try {
       await navigator.clipboard.writeText(text);
@@ -55,12 +57,10 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
     <div>
       <div className="page-header">
         <div>
-          <h1>Unit Conversion</h1>
+          <h1>Bihar Unit Conversion</h1>
           <p>
-            {preset.name}
-            {(prefs.stateId === 'bihar' || prefs.stateId === 'jharkhand') &&
-              ` · Laggi ${laggi} hath (${(laggi * EXACT_CONSTANTS.FT_PER_HATH).toFixed(2)} ft)`}
-            {' · '}Click any unit card to change input source.
+            Active: <strong>{getActiveStandardLabel(prefs)}</strong> · 1 Dhur = {formatNumber(factors.dhur, 2)} sq.ft.
+            Click any unit card to set input source.
           </p>
         </div>
         <div className="row">
@@ -68,7 +68,7 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
             <Copy size={14} aria-hidden="true" /> Copy Summary
           </button>
           <button type="button" className="btn btn-sm" onClick={onOpenSettings}>
-            <SlidersHorizontal size={14} aria-hidden="true" /> Change State / Laggi
+            <SlidersHorizontal size={14} aria-hidden="true" /> Custom Laggi / Kattha
           </button>
         </div>
       </div>
@@ -94,18 +94,53 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
             </button>
           </div>
 
-          {tab === 'area' && (
-            <label className="row" style={{ fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}>
-              <span>Split Mode</span>
-              <input
-                type="checkbox"
-                className="switch-input"
-                checked={prefs.splitMode}
-                onChange={(e) => onChangePrefs({ ...prefs, splitMode: e.target.checked })}
-                {...({ switch: '' } as Record<string, string>)}
-              />
-            </label>
-          )}
+          <div className="row" style={{ gap: 12 }}>
+            <div className="row" style={{ gap: 6 }}>
+              <label htmlFor="conv-std" className="field-label">Bihar Standard</label>
+              <select
+                id="conv-std"
+                className="select"
+                style={{ width: 'auto', minBlockSize: 34, padding: '4px 10px', fontSize: '0.82rem' }}
+                value={prefs.standardId}
+                onChange={(e) =>
+                  onChangePrefs({
+                    ...prefs,
+                    standardId: e.target.value,
+                    customLaggiHath: null,
+                    customKatthaSqFt: null,
+                  })
+                }
+              >
+                <optgroup label="Popular District / Belt Standards">
+                  {popularStandards.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.shortLabel} ({formatNumber(s.katthaSqFt, 2)} sq.ft)
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Exact Laggi Formula Ladder">
+                  {ladderStandards.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.shortLabel} ({formatNumber(s.katthaSqFt, 2)} sq.ft)
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            {tab === 'area' && (
+              <label className="row" style={{ fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}>
+                <span>Split Mode</span>
+                <input
+                  type="checkbox"
+                  className="switch-input"
+                  checked={prefs.splitMode}
+                  onChange={(e) => onChangePrefs({ ...prefs, splitMode: e.target.checked })}
+                  {...({ switch: '' } as Record<string, string>)}
+                />
+              </label>
+            )}
+          </div>
         </div>
 
         <div className="grid-2" style={{ alignItems: 'end' }}>
@@ -128,7 +163,7 @@ export function UnitConverter({ prefs, onChangePrefs, onOpenSettings, notify }: 
           {tab === 'area' && prefs.splitMode && (
             <div style={{ padding: '10px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
               <span style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-secondary)', display: 'block' }}>
-                Split Connected Result ({preset.splitChain.labels.join(' → ')})
+                Split Connected Result (Bigha → Kattha → Dhur → Dhurki)
               </span>
               <span className="mono" style={{ fontSize: '1.06rem', fontWeight: 700, color: 'var(--brand-primary)' }}>
                 {formatSplitBreakdown(baseSqFt, prefs)}

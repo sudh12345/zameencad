@@ -21,7 +21,7 @@ import {
   formatNumber,
   formatSplitBreakdown,
   getActiveAreaUnits,
-  getStatePreset,
+  getActiveStandardBadge,
 } from '../data/units';
 import type { LatLngPoint, SavedMapPlot, UnitPreferences } from '../types';
 import { calcLatLngPolygonMetrics } from '../utils/geometry';
@@ -75,12 +75,17 @@ export function SatelliteMap({
   const [mauza, setMauza] = useState('');
 
   const toolModeRef = useRef<MapToolMode>(toolMode);
-  toolModeRef.current = toolMode;
-
   const pointsRef = useRef<LatLngPoint[]>(points);
-  pointsRef.current = points;
 
-  const preset = getStatePreset(prefs.stateId);
+  useEffect(() => {
+    toolModeRef.current = toolMode;
+  }, [toolMode]);
+
+  useEffect(() => {
+    pointsRef.current = points;
+  }, [points]);
+
+  const stdBadge = getActiveStandardBadge(prefs);
   const areaUnits = getActiveAreaUnits(prefs);
   const selectedUnits = areaUnits.filter((u) => prefs.selectedAreaUnitIds.includes(u.id));
 
@@ -92,7 +97,6 @@ export function SatelliteMap({
     setPoints(next);
   };
 
-  // Initialize Leaflet Map once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const map = L.map(containerRef.current, {
@@ -118,7 +122,6 @@ export function SatelliteMap({
     };
   }, []);
 
-  // Swap tile layers (ArcGIS World Imagery default to respect Google Maps tracing ToS)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -149,7 +152,6 @@ export function SatelliteMap({
     baseLayerRef.current.bringToBack();
   }, [layerMode]);
 
-  // Render polygon, polyline, draggable corner pins, and edge distance labels
   useEffect(() => {
     const group = overlayGroupRef.current;
     const map = mapRef.current;
@@ -171,7 +173,6 @@ export function SatelliteMap({
       L.polyline(coords, { color: '#f28f3b', weight: 2.6 }).addTo(group);
     }
 
-    // Edge distance labels
     if (coords.length >= 2) {
       const segCount = toolMode === 'distance' || coords.length === 2 ? coords.length - 1 : coords.length;
       for (let i = 0; i < segCount; i++) {
@@ -198,7 +199,6 @@ export function SatelliteMap({
       }
     }
 
-    // Corner pins (draggable in Edit mode or anytime)
     points.forEach((p, idx) => {
       const marker = L.marker([p.lat, p.lng], {
         draggable: true,
@@ -356,7 +356,7 @@ export function SatelliteMap({
             Drop Demo Plot
           </button>
           <button type="button" className="btn btn-sm" onClick={onOpenSettings}>
-            <SlidersHorizontal size={14} aria-hidden="true" /> {preset.name}
+            <SlidersHorizontal size={14} aria-hidden="true" /> {stdBadge}
           </button>
         </div>
       </div>
@@ -368,7 +368,7 @@ export function SatelliteMap({
               <Search size={15} color="#4d6259" aria-hidden="true" />
               <input
                 aria-label="Search village, town, or coordinates"
-                placeholder="Search village, town, district…"
+                placeholder="Search Bihar village, town, district…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -440,20 +440,22 @@ export function SatelliteMap({
 
         <aside className="card stack" aria-label="Measurement summary and save plot">
           <div>
-            <span className="badge">{toolMode === 'distance' ? 'Distance Path' : 'Polygon Area'} · {points.length} pts</span>
+            <span className="badge">{toolMode === 'distance' ? 'Open Path Distance' : 'Polygon Area'} · {points.length} pts</span>
             <div style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--brand-primary)', marginTop: 8 }}>
               {toolMode === 'distance'
-                ? `${formatNumber(metrics.perimeterFt, 2)} ft`
+                ? `${formatNumber(metrics.openPathFt, 2)} ft`
                 : prefs.splitMode
                   ? formatSplitBreakdown(metrics.sqFt, prefs)
                   : `${formatNumber(metrics.sqFt, 2)} Sq.ft`}
             </div>
             <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-              Perimeter: {formatNumber(metrics.perimeterFt, 1)} ft ({formatNumber(metrics.perimeterM, 1)} m)
+              {toolMode === 'distance'
+                ? `Open Path: ${formatNumber(metrics.openPathM, 1)} m · ${formatNumber(metrics.openPathFt / EXACT_CONSTANTS.FT_PER_KADI, 1)} kadi`
+                : `Perimeter: ${formatNumber(metrics.perimeterFt, 1)} ft (${formatNumber(metrics.perimeterM, 1)} m)`}
             </div>
           </div>
 
-          {metrics.selfIntersecting && (
+          {metrics.selfIntersecting && toolMode !== 'distance' && (
             <div className="alert alert-error">
               <AlertTriangle size={16} aria-hidden="true" style={{ flexShrink: 0 }} />
               <span>Boundary lines cross each other (bowtie). Drag or undo corners so the plot forms a clean loop.</span>
@@ -481,12 +483,24 @@ export function SatelliteMap({
           <hr style={{ border: 0, borderTop: '1px solid var(--border-subtle)', width: '100%', margin: 0 }} />
 
           <div className="stack" style={{ gap: 8 }}>
-            <div className="field"><label>Plot Name</label><input className="input" placeholder="e.g. North Field Khesra 3118" value={plotName} onChange={(e) => setPlotName(e.target.value)} /></div>
-            <div className="grid-2" style={{ gap: 8 }}>
-              <div className="field"><label>Khata No</label><input className="input" placeholder="142" value={khataNo} onChange={(e) => setKhataNo(e.target.value)} /></div>
-              <div className="field"><label>Khesra / Plot</label><input className="input" placeholder="3118" value={khesraNo} onChange={(e) => setKhesraNo(e.target.value)} /></div>
+            <div className="field">
+              <label htmlFor="map-plot-name">Plot Name</label>
+              <input id="map-plot-name" className="input" placeholder="e.g. North Field Khesra 3118" value={plotName} onChange={(e) => setPlotName(e.target.value)} />
             </div>
-            <div className="field"><label>Mouza / Village</label><input className="input" placeholder="Village name" value={mauza} onChange={(e) => setMauza(e.target.value)} /></div>
+            <div className="grid-2" style={{ gap: 8 }}>
+              <div className="field">
+                <label htmlFor="map-khata">Khata No</label>
+                <input id="map-khata" className="input" placeholder="142" value={khataNo} onChange={(e) => setKhataNo(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="map-khesra">Khesra / Plot</label>
+                <input id="map-khesra" className="input" placeholder="3118" value={khesraNo} onChange={(e) => setKhesraNo(e.target.value)} />
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="map-mauza">Mouza / Village</label>
+              <input id="map-mauza" className="input" placeholder="Village name" value={mauza} onChange={(e) => setMauza(e.target.value)} />
+            </div>
           </div>
 
           <div className="stack" style={{ gap: 8, marginTop: 'auto' }}>

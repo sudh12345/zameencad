@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { Delete } from 'lucide-react';
 import {
   BASE_AREA_UNITS,
+  BIHAR_SPLIT_CHAIN,
   formatNumber,
   formatSplitBreakdown,
   getActiveAreaUnits,
-  getStatePreset,
+  getActiveStandardBadge,
 } from '../data/units';
 import type { UnitPreferences } from '../types';
 import { evaluateSafeExpression } from '../utils/calcParser';
@@ -24,16 +25,16 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
   const [result, setResult] = useState<string>('0');
   const [error, setError] = useState<string>('');
 
-  // Units mode state (chained multi-unit arithmetic matching active state's split chain)
-  const preset = getStatePreset(prefs.stateId);
   const activeUnits = getActiveAreaUnits(prefs);
-  const chainUnits = preset.splitChain.unitIds.map(
+  const chainUnits = BIHAR_SPLIT_CHAIN.unitIds.map(
     (id) => activeUnits.find((u) => u.id === id) ?? BASE_AREA_UNITS[id] ?? BASE_AREA_UNITS.sqft
   );
   const [unitValues, setUnitValues] = useState<Record<string, string>>({});
   const [activeFieldIdx, setActiveFieldIdx] = useState(0);
   const [unitOp, setUnitOp] = useState<'+' | '-'>('+');
   const [savedAccumulatorSqFt, setSavedAccumulatorSqFt] = useState<number | null>(null);
+
+  const safeFieldIdx = Math.min(Math.max(0, activeFieldIdx), Math.max(0, chainUnits.length - 1));
 
   const append = (token: string) => {
     setError('');
@@ -65,7 +66,7 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
         : Math.max(0, savedAccumulatorSqFt - currentEntrySqFt);
 
   const appendUnitDigit = (digit: string) => {
-    const unit = chainUnits[activeFieldIdx];
+    const unit = chainUnits[safeFieldIdx];
     if (!unit) return;
     setUnitValues((prev) => {
       const cur = prev[unit.id] ?? '';
@@ -75,12 +76,12 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
   };
 
   const backspaceUnit = () => {
-    const unit = chainUnits[activeFieldIdx];
+    const unit = chainUnits[safeFieldIdx];
     if (!unit) return;
     setUnitValues((prev) => ({ ...prev, [unit.id]: (prev[unit.id] ?? '').slice(0, -1) }));
   };
 
-  const cycleField = () => setActiveFieldIdx((i) => (i + 1) % chainUnits.length);
+  const cycleField = () => setActiveFieldIdx((i) => (i + 1) % Math.max(1, chainUnits.length));
 
   const commitAccumulator = (op: '+' | '-') => {
     setSavedAccumulatorSqFt(totalUnitsSqFt);
@@ -89,8 +90,10 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
     setActiveFieldIdx(0);
   };
 
+  const stdBadge = getActiveStandardBadge(prefs);
+
   return (
-    <AppDialog open={open} onClose={onClose} title="Land Calculator">
+    <AppDialog open={open} onClose={onClose} title="Bihar Land Calculator">
       <div className="row-between" style={{ marginBottom: 14 }}>
         <div className="segmented" role="group" aria-label="Calculator mode">
           <button
@@ -107,10 +110,10 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
             aria-pressed={mode === 'units'}
             onClick={() => setMode('units')}
           >
-            Units ({preset.name})
+            Units ({stdBadge})
           </button>
         </div>
-        <span className="badge">{preset.splitChain.labels.join(' · ')}</span>
+        <span className="badge">{BIHAR_SPLIT_CHAIN.labels.join(' · ')}</span>
       </div>
 
       {mode === 'simple' ? (
@@ -175,13 +178,13 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
                 style={{
                   padding: '10px 8px',
                   borderRadius: 10,
-                  border: `2px solid ${activeFieldIdx === idx ? 'var(--brand-primary)' : 'var(--border-subtle)'}`,
-                  background: activeFieldIdx === idx ? 'var(--bg-subtle)' : '#fff',
+                  border: `2px solid ${safeFieldIdx === idx ? 'var(--brand-primary)' : 'var(--border-subtle)'}`,
+                  background: safeFieldIdx === idx ? 'var(--bg-subtle)' : '#fff',
                   textAlign: 'left',
                 }}
               >
                 <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)', display: 'block' }}>
-                  {preset.splitChain.labels[idx]}
+                  {BIHAR_SPLIT_CHAIN.labels[idx]}
                 </span>
                 <span className="mono" style={{ fontSize: '1.08rem', fontWeight: 700 }}>
                   {unitValues[u.id] || '0'}
@@ -232,7 +235,7 @@ export function FloatingCalculator({ open, onClose, prefs, onLogHistory }: Props
               style={{ gridRow: 'span 3' }}
               onClick={() => {
                 const res = formatSplitBreakdown(totalUnitsSqFt, prefs);
-                onLogHistory('Unit Calculator', `${preset.name} chained entry`, res, totalUnitsSqFt);
+                onLogHistory('Unit Calculator', `${stdBadge} chained entry`, res, totalUnitsSqFt);
                 setSavedAccumulatorSqFt(totalUnitsSqFt);
                 setUnitValues({});
               }}

@@ -5,8 +5,8 @@ import {
   formatSplitBreakdown,
   getActiveAreaUnits,
   getActiveLengthUnits,
+  getActiveStandardBadge,
   getLengthFactorToFt,
-  getStatePreset,
 } from '../data/units';
 import type { GeometryToolId, SavedMapPlot, UnitPreferences } from '../types';
 import {
@@ -68,25 +68,27 @@ export function GeometryCalculator({
   onLogHistory,
   notify,
 }: Props) {
-  const [unitId, setUnitId] = useState(prefs.measuringUnitId);
+  const [unitOverride, setUnitOverride] = useState<{ base: string; value: string } | null>(null);
   const [countInput, setCountInput] = useState('1');
   const [rows, setRows] = useState<ShapeRow[]>(() => [defaultRow(activeTool)]);
-  const [lastCalculatedTool, setLastCalculatedTool] = useState<GeometryToolId>(activeTool);
   const [errors, setErrors] = useState<string[]>([]);
 
-  if (lastCalculatedTool !== activeTool) {
-    setLastCalculatedTool(activeTool);
-    setRows([defaultRow(activeTool)]);
-    setCountInput('1');
-    setErrors([]);
-  }
+  const handleTabSelect = (tool: GeometryToolId) => {
+    if (tool !== activeTool) {
+      setRows([defaultRow(tool)]);
+      setCountInput('1');
+      setErrors([]);
+      onSelectTool(tool);
+    }
+  };
 
+  const unitId = unitOverride?.base === prefs.measuringUnitId ? unitOverride.value : prefs.measuringUnitId;
   const lengthUnits = getActiveLengthUnits(prefs);
   const activeLength = lengthUnits.find((u) => u.id === unitId) ?? lengthUnits[0];
-  const factorToFt = getLengthFactorToFt(unitId, prefs);
+  const factorToFt = getLengthFactorToFt(activeLength.id, prefs);
   const areaUnits = getActiveAreaUnits(prefs);
   const selectedUnits = areaUnits.filter((u) => prefs.selectedAreaUnitIds.includes(u.id));
-  const preset = getStatePreset(prefs.stateId);
+  const stdBadge = getActiveStandardBadge(prefs);
 
   const computed = useMemo(() => {
     const outputs: Array<{ rowId: string; result?: ShapeCalcOutput; error?: string }> = [];
@@ -139,7 +141,7 @@ export function GeometryCalculator({
       areaSqFt: computed.totalSqFt,
       perimeterFt: computed.totalPerimFt,
       localPoints: first.vertices.map((v) => ({ x: v.x, y: v.y })),
-      notes: `Measured in ${activeLength.shortLabel} (${preset.name})`,
+      notes: `Measured in ${activeLength.shortLabel} (${stdBadge})`,
       color: '#145c43',
     };
   };
@@ -165,7 +167,13 @@ export function GeometryCalculator({
         </div>
         <div className="row">
           <label htmlFor="geom-unit" className="field-label">Input Unit</label>
-          <select id="geom-unit" className="select" style={{ width: 'auto' }} value={unitId} onChange={(e) => setUnitId(e.target.value)}>
+          <select
+            id="geom-unit"
+            className="select"
+            style={{ width: 'auto' }}
+            value={activeLength.id}
+            onChange={(e) => setUnitOverride({ base: prefs.measuringUnitId, value: e.target.value })}
+          >
             {lengthUnits.map((u) => (
               <option key={u.id} value={u.id}>{u.label}</option>
             ))}
@@ -181,7 +189,7 @@ export function GeometryCalculator({
             role="tab"
             className="tab-btn"
             aria-selected={activeTool === t.id}
-            onClick={() => onSelectTool(t.id)}
+            onClick={() => handleTabSelect(t.id)}
           >
             {t.label}
           </button>
@@ -222,6 +230,7 @@ export function GeometryCalculator({
       <div className="stack">
         {rows.map((row, idx) => {
           const itemOut = computed.outputs[idx];
+          const pfx = `shape-${row.id}`;
           return (
             <div className="card" key={row.id}>
               <div className="card-header">
@@ -245,31 +254,31 @@ export function GeometryCalculator({
                 <div className="stack" style={{ gap: 10 }}>
                   {activeTool === 'heron' && (
                     <div className="grid-3">
-                      <div className="field"><label>Side A ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                      <div className="field"><label>Side B ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
-                      <div className="field"><label>Side C ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-a`}>Side A ({activeLength.shortLabel})</label><input id={`${pfx}-a`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-b`}>Side B ({activeLength.shortLabel})</label><input id={`${pfx}-b`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-c`}>Side C ({activeLength.shortLabel})</label><input id={`${pfx}-c`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
                     </div>
                   )}
 
                   {activeTool === 'quad4' && (
                     <div className="stack" style={{ gap: 8 }}>
                       <div className="grid-2">
-                        <div className="field"><label>AB North ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                        <div className="field"><label>BC East ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
-                        <div className="field"><label>CD South ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
-                        <div className="field"><label>DA West ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.d} onChange={(e) => updateRow(row.id, { d: e.target.value })} /></div>
+                        <div className="field"><label htmlFor={`${pfx}-ab`}>AB North ({activeLength.shortLabel})</label><input id={`${pfx}-ab`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                        <div className="field"><label htmlFor={`${pfx}-bc`}>BC East ({activeLength.shortLabel})</label><input id={`${pfx}-bc`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                        <div className="field"><label htmlFor={`${pfx}-cd`}>CD South ({activeLength.shortLabel})</label><input id={`${pfx}-cd`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
+                        <div className="field"><label htmlFor={`${pfx}-da`}>DA West ({activeLength.shortLabel})</label><input id={`${pfx}-da`} className="input mono" type="number" step="any" value={row.d} onChange={(e) => updateRow(row.id, { d: e.target.value })} /></div>
                       </div>
                       <div className="grid-2">
                         <div className="field">
-                          <label>Diagonal Type</label>
-                          <select className="select" value={row.diagType} onChange={(e) => updateRow(row.id, { diagType: e.target.value as 'AC' | 'BD' })}>
+                          <label htmlFor={`${pfx}-dt`}>Diagonal Type</label>
+                          <select id={`${pfx}-dt`} className="select" value={row.diagType} onChange={(e) => updateRow(row.id, { diagType: e.target.value as 'AC' | 'BD' })}>
                             <option value="AC">Diagonal AC (A to C)</option>
                             <option value="BD">Diagonal BD (B to D)</option>
                           </select>
                         </div>
                         <div className="field">
-                          <label>Diagonal {row.diagType} ({activeLength.shortLabel})</label>
-                          <input className="input mono" type="number" step="any" value={row.diag} onChange={(e) => updateRow(row.id, { diag: e.target.value })} />
+                          <label htmlFor={`${pfx}-dg`}>Diagonal {row.diagType} ({activeLength.shortLabel})</label>
+                          <input id={`${pfx}-dg`} className="input mono" type="number" step="any" value={row.diag} onChange={(e) => updateRow(row.id, { diag: e.target.value })} />
                         </div>
                       </div>
                     </div>
@@ -277,28 +286,28 @@ export function GeometryCalculator({
 
                   {activeTool === 'parallel' && (
                     <div className="grid-2">
-                      <div className="field"><label>North ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                      <div className="field"><label>South ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
-                      <div className="field"><label>East ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
-                      <div className="field"><label>West ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.d} onChange={(e) => updateRow(row.id, { d: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-n`}>North ({activeLength.shortLabel})</label><input id={`${pfx}-n`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-s`}>South ({activeLength.shortLabel})</label><input id={`${pfx}-s`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-e`}>East ({activeLength.shortLabel})</label><input id={`${pfx}-e`} className="input mono" type="number" step="any" value={row.c} onChange={(e) => updateRow(row.id, { c: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-w`}>West ({activeLength.shortLabel})</label><input id={`${pfx}-w`} className="input mono" type="number" step="any" value={row.d} onChange={(e) => updateRow(row.id, { d: e.target.value })} /></div>
                     </div>
                   )}
 
                   {activeTool === 'right' && (
                     <div className="grid-2">
-                      <div className="field"><label>Base ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                      <div className="field"><label>Height ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-base`}>Base ({activeLength.shortLabel})</label><input id={`${pfx}-base`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-ht`}>Height ({activeLength.shortLabel})</label><input id={`${pfx}-ht`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
                     </div>
                   )}
 
                   {activeTool === 'square' && (
-                    <div className="field"><label>Side ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                    <div className="field"><label htmlFor={`${pfx}-side`}>Side ({activeLength.shortLabel})</label><input id={`${pfx}-side`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
                   )}
 
                   {activeTool === 'rectangle' && (
                     <div className="grid-2">
-                      <div className="field"><label>Length ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
-                      <div className="field"><label>Width ({activeLength.shortLabel})</label><input className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-len`}>Length ({activeLength.shortLabel})</label><input id={`${pfx}-len`} className="input mono" type="number" step="any" value={row.a} onChange={(e) => updateRow(row.id, { a: e.target.value })} /></div>
+                      <div className="field"><label htmlFor={`${pfx}-wid`}>Width ({activeLength.shortLabel})</label><input id={`${pfx}-wid`} className="input mono" type="number" step="any" value={row.b} onChange={(e) => updateRow(row.id, { b: e.target.value })} /></div>
                     </div>
                   )}
 
@@ -337,7 +346,7 @@ export function GeometryCalculator({
       <div className="card" style={{ marginTop: 14, borderColor: 'var(--brand-primary)' }}>
         <div className="row-between" style={{ marginBottom: 12 }}>
           <div>
-            <span className="badge">{preset.name}</span>
+            <span className="badge">{stdBadge}</span>
             <h2 style={{ margin: '6px 0 0', fontSize: '1.3rem', color: 'var(--brand-primary)' }}>
               {prefs.splitMode
                 ? formatSplitBreakdown(computed.totalSqFt, prefs)

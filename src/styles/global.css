@@ -224,13 +224,14 @@ button {
   border-top: 1px solid var(--border-subtle);
   box-shadow: 0 -4px 16px rgba(15, 42, 32, 0.06);
   z-index: 45;
-  padding: 4px 6px env(safe-area-inset-bottom);
+  padding: 4px 2px env(safe-area-inset-bottom);
   justify-content: space-around;
   align-items: center;
 }
 
 .mobile-nav-btn {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -239,11 +240,12 @@ button {
   border: 0;
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.68rem;
+  font-size: 0.62rem;
   font-weight: 600;
-  padding: 6px 4px;
+  padding: 5px 1px;
   border-radius: var(--radius-sm);
   min-block-size: 44px;
+  white-space: nowrap;
 }
 
 .mobile-nav-btn[aria-current='page'] {

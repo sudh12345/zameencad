@@ -42,34 +42,26 @@ export interface LengthUnitDefinition {
   isCustom?: boolean;
 }
 
-export interface SplitChainSpec {
-  labels: string[];
-  unitIds: string[];
-}
-
-export interface StateUnitPreset {
+export interface BiharUnitStandard {
   id: string;
-  name: string;
-  country: 'India' | 'Global';
-  defaultUnitSizeId: string;
-  unitSizes: Array<{
-    id: string;
-    label: string;
-    /** Optional laggi length in hath (1 hath = 1.5 ft) for Bihar/Eastern states */
-    laggiHath?: number;
-    overridesSqFt: Record<string, number>;
-  }>;
-  availableUnitIds: string[];
-  defaultSelectedUnitIds: string[];
-  splitChain: SplitChainSpec;
-  note?: string;
+  group: 'popular' | 'ladder';
+  label: string;
+  shortLabel: string;
+  regionHint: string;
+  /** Exact Laggi in Hath when formula-derived; approximate when using a rounded Kattha sq.ft standard */
+  laggiHath?: number;
+  /** Fixed Kattha area in sq.ft (used for rounded Mithila/Tirhut belt standards) */
+  fixedKatthaSqFt?: number;
+  /** Exact resolved Kattha sq.ft */
+  katthaSqFt: number;
 }
 
 export interface UnitPreferences {
-  country: 'India' | 'Global';
-  stateId: string;
-  unitSizeId: string;
+  standardId: string;
+  /** Optional custom Laggi override in Hath (1–20); clears customKatthaSqFt when set */
   customLaggiHath: number | null;
+  /** Optional custom Kattha override in sq.ft (100–20,000); clears customLaggiHath when set */
+  customKatthaSqFt: number | null;
   measuringUnitId: string;
   selectedAreaUnitIds: string[];
   splitMode: boolean;
@@ -138,6 +130,12 @@ export interface ReportEmbeddedMap {
   id: string;
   title: string;
   svgMarkup?: string;
+  /** Optional source plot/polygon metadata so vector map styling can regenerate live */
+  vectorSource?: {
+    kind: 'plot' | 'batwara';
+    points: Point2D[];
+    label: string;
+  };
   dataUrl?: string;
   strokeWidthMm: number;
   labelScale: number;
@@ -188,12 +186,12 @@ export interface HistoryRecord {
   inputsSummary: string;
   areaSqFt?: number;
   primaryResult: string;
-  stateId: string;
+  standardId: string;
 }
 
 export interface AppBackupPayload {
   format: 'zameencad_portable_project';
-  version: 1;
+  version: 2;
   exportedAt: string;
   preferences: UnitPreferences;
   plots: SavedMapPlot[];

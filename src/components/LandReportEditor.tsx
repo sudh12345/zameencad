@@ -20,6 +20,7 @@ import { tr } from '../data/i18n';
 import type { Lang } from '../data/i18n';
 import { formatSplitBreakdown } from '../data/units';
 import type {
+  Point2D,
   ReportDocument,
   ReportEmbeddedMap,
   ReportPlotEntry,
@@ -35,23 +36,35 @@ function svgToDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-function buildPlotSvgMarkup(plot: SavedMapPlot, strokeMm: number, fillColor: string, opacity: number): string {
-  const pts = plot.localPoints && plot.localPoints.length >= 3
-    ? plot.localPoints
-    : [
-        { x: 0, y: 0 },
-        { x: 80, y: 0 },
-        { x: 80, y: 50 },
-        { x: 0, y: 50 },
-      ];
+function buildVectorSvgMarkup(
+  points: Point2D[],
+  label: string,
+  strokeMm: number,
+  fillColor: string,
+  opacity: number
+): string {
+  const safePts =
+    points.length >= 3
+      ? points
+      : [
+          { x: 0, y: 0 },
+          { x: 80, y: 0 },
+          { x: 80, y: 50 },
+          { x: 0, y: 50 },
+        ];
   const W = 420;
   const H = 260;
-  const { transform } = normalizeSvgVertices(pts, W, H, 28);
-  const poly = pts.map((p) => { const q = transform(p); return `${q.x.toFixed(1)},${q.y.toFixed(1)}`; }).join(' ');
-  const sw = Math.max(1, strokeMm * 4);
+  const { transform } = normalizeSvgVertices(safePts, W, H, 28);
+  const poly = safePts
+    .map((p) => {
+      const q = transform(p);
+      return `${q.x.toFixed(1)},${q.y.toFixed(1)}`;
+    })
+    .join(' ');
+  const sw = Math.max(0.8, strokeMm * 4);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" style="background:#f8fbf9">
 <polygon points="${poly}" fill="${escapeXml(fillColor)}" fill-opacity="${opacity}" stroke="${escapeXml(fillColor)}" stroke-width="${sw}" stroke-linejoin="round" />
-<text x="${W / 2}" y="${H - 10}" text-anchor="middle" font-size="11" font-weight="700" fill="#163b2d">${escapeXml(plot.khesraNo ? `Plot ${plot.khesraNo}` : plot.name)}</text>
+<text x="${W / 2}" y="${H - 10}" text-anchor="middle" font-size="11" font-weight="700" fill="#163b2d">${escapeXml(label)}</text>
 </svg>`;
 }
 
@@ -85,15 +98,44 @@ export function LandReportEditor({
   const [redoStack, setRedoStack] = useState<ReportDocument[]>([]);
   const [signRole, setSignRole] = useState<'seller' | 'buyer' | 'surveyor' | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [selectedMapId, setSelectedMapId] = useState<string | null>(null);
 
-  const [activeStrokeMm, setActiveStrokeMm] = useState(0.5);
-  const [activeFillColor, setActiveFillColor] = useState('#145c43');
-  const [activeFillOpacity, setActiveFillOpacity] = useState(0.22);
+  const [defaultStrokeMm, setDefaultStrokeMm] = useState(0.5);
+  const [defaultFillColor, setDefaultFillColor] = useState('#145c43');
+  const [defaultFillOpacity, setDefaultFillOpacity] = useState(0.22);
+
+  const selectedMap = report.maps.find((m) => m.id === selectedMapId) ?? null;
 
   const update = (patch: Partial<ReportDocument>) => {
     setUndoStack((s) => [...s.slice(-24), report]);
     setRedoStack([]);
     onChangeReport({ ...report, ...patch, updatedAt: new Date().toISOString() });
+  };
+
+  const updateSelectedMap = (patch: Partial<Pick<ReportEmbeddedMap, 'strokeWidthMm' | 'fillColor' | 'fillOpacity' | 'widthPct'>>) => {
+    if (!selectedMap) {
+      if (patch.strokeWidthMm !== undefined) setDefaultStrokeMm(patch.strokeWidthMm);
+      if (patch.fillColor !== undefined) setDefaultFillColor(patch.fillColor);
+      if (patch.fillOpacity !== undefined) setDefaultFillOpacity(patch.fillOpacity);
+      return;
+    }
+
+    const updatedMaps = report.maps.map((m) => {
+      if (m.id !== selectedMap.id) return m;
+      const next: ReportEmbeddedMap = { ...m, ...patch };
+      // Regenerate SVG markup live for vector plot maps
+      if (next.vectorSource && next.vectorSource.kind === 'plot') {
+        next.svgMarkup = buildVectorSvgMarkup(
+          next.vectorSource.points,
+          next.vectorSource.label,
+          next.strokeWidthMm,
+          next.fillColor,
+          next.fillOpacity
+        );
+      }
+      return next;
+    });
+    update({ maps: updatedMaps });
   };
 
   const handleUndo = () => {
@@ -125,14 +167,30 @@ export function LandReportEditor({
   };
 
   const insertSavedPlot = (plot: SavedMapPlot) => {
+    const pts =
+      plot.localPoints && plot.localPoints.length >= 3
+        ? plot.localPoints
+        : [
+            { x: 0, y: 0 },
+            { x: 80, y: 0 },
+            { x: 80, y: 50 },
+            { x: 0, y: 50 },
+          ];
+    const label = plot.khesraNo ? `Plot ${plot.khesraNo}` : plot.name;
+    const fillColor = plot.color || defaultFillColor;
     const newMap: ReportEmbeddedMap = {
       id: makeId('rmap'),
       title: plot.name,
-      svgMarkup: buildPlotSvgMarkup(plot, activeStrokeMm, plot.color || activeFillColor, activeFillOpacity),
-      strokeWidthMm: activeStrokeMm,
+      svgMarkup: buildVectorSvgMarkup(pts, label, defaultStrokeMm, fillColor, defaultFillOpacity),
+      vectorSource: {
+        kind: 'plot',
+        points: pts.map((p) => ({ ...p })),
+        label,
+      },
+      strokeWidthMm: defaultStrokeMm,
       labelScale: 1,
-      fillColor: plot.color || activeFillColor,
-      fillOpacity: activeFillOpacity,
+      fillColor,
+      fillOpacity: defaultFillOpacity,
       hatchAngle: 45,
       widthPct: 100,
     };
@@ -143,11 +201,12 @@ export function LandReportEditor({
         khata: plot.khataNo || report.khataNo,
         khesra: plot.khesraNo || plot.name,
         rakba: formatSplitBreakdown(plot.areaSqFt, prefs),
-        color: plot.color || '#145c43',
+        color: fillColor,
         owner: '',
       });
     }
     update({ maps: [...report.maps, newMap], entries: nextEntries });
+    setSelectedMapId(newMap.id);
     notify(`Inserted "${plot.name}" into report.`);
   };
 
@@ -157,22 +216,24 @@ export function LandReportEditor({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
+        const id = makeId('rmap');
         update({
           maps: [
             ...report.maps,
             {
-              id: makeId('rmap'),
+              id,
               title: file.name,
               dataUrl: reader.result,
-              strokeWidthMm: activeStrokeMm,
+              strokeWidthMm: defaultStrokeMm,
               labelScale: 1,
-              fillColor: activeFillColor,
-              fillOpacity: activeFillOpacity,
+              fillColor: defaultFillColor,
+              fillOpacity: defaultFillOpacity,
               hatchAngle: 45,
               widthPct: 100,
             },
           ],
         });
+        setSelectedMapId(id);
         notify(`Attached image "${file.name}".`);
       }
     };
@@ -183,12 +244,11 @@ export function LandReportEditor({
   const exportPdf = async () => {
     const node = paperRef.current;
     if (!node) return;
+    const prevTransform = node.style.transform;
     setExporting(true);
     try {
-      const prevTransform = node.style.transform;
       node.style.transform = 'none';
       const canvas = await html2canvas(node, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
-      node.style.transform = prevTransform;
       const imgData = canvas.toDataURL('image/png');
       const pdf = new jsPDF({
         orientation: report.orientation,
@@ -206,6 +266,7 @@ export function LandReportEditor({
     } catch {
       notify('PDF export failed — try Print → Save as PDF.');
     } finally {
+      node.style.transform = prevTransform;
       setExporting(false);
     }
   };
@@ -213,12 +274,11 @@ export function LandReportEditor({
   const exportPng = async () => {
     const node = paperRef.current;
     if (!node) return;
+    const prevTransform = node.style.transform;
     setExporting(true);
     try {
-      const prevTransform = node.style.transform;
       node.style.transform = 'none';
       const canvas = await html2canvas(node, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
-      node.style.transform = prevTransform;
       const a = document.createElement('a');
       a.href = canvas.toDataURL('image/png');
       a.download = `${report.title.replaceAll(/\s+/g, '_') || 'land_report'}.png`;
@@ -227,6 +287,7 @@ export function LandReportEditor({
     } catch {
       notify('PNG export failed.');
     } finally {
+      node.style.transform = prevTransform;
       setExporting(false);
     }
   };
@@ -237,6 +298,11 @@ export function LandReportEditor({
       : report.fontFamily === 'mono'
         ? 'var(--font-mono)'
         : 'var(--font-sans)';
+
+  const activeStrokeMm = selectedMap ? selectedMap.strokeWidthMm : defaultStrokeMm;
+  const activeFillColor = selectedMap ? selectedMap.fillColor : defaultFillColor;
+  const activeFillOpacity = selectedMap ? selectedMap.fillOpacity : defaultFillOpacity;
+  const activeWidthPct = selectedMap ? selectedMap.widthPct : 100;
 
   const ribbonNode = (
     <div className="ribbon-shell no-print" role="toolbar" aria-label="Land report editor ribbon">
@@ -279,6 +345,7 @@ export function LandReportEditor({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={exporting}
             style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.3)', minBlockSize: 28, padding: '2px 8px' }}
             onClick={exportPng}
           >
@@ -373,9 +440,28 @@ export function LandReportEditor({
           <>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
+                <span className="badge">{selectedMap ? `Editing: ${selectedMap.title.slice(0, 22)}` : 'Default for new maps'}</span>
+                {selectedMap && (
+                  <button type="button" className="btn btn-sm" onClick={() => setSelectedMapId(null)}>
+                    Clear
+                  </button>
+                )}
+              </div>
+              <span className="ribbon-group-label">Target</span>
+            </div>
+            <div className="ribbon-group">
+              <div className="ribbon-group-controls">
                 <label className="row" style={{ fontSize: '0.8rem', gap: 5 }}>
                   Boundary:
-                  <input type="range" min="0.2" max="1.6" step="0.05" value={activeStrokeMm} onChange={(e) => setActiveStrokeMm(Number(e.target.value))} style={{ width: 90, accentColor: 'var(--brand-primary)' }} />
+                  <input
+                    type="range"
+                    min="0.2"
+                    max="1.6"
+                    step="0.05"
+                    value={activeStrokeMm}
+                    onChange={(e) => updateSelectedMap({ strokeWidthMm: Number(e.target.value) })}
+                    style={{ width: 90, accentColor: 'var(--brand-primary)' }}
+                  />
                   <span className="mono">{activeStrokeMm.toFixed(2)} mm</span>
                 </label>
               </div>
@@ -383,13 +469,46 @@ export function LandReportEditor({
             </div>
             <div className="ribbon-group">
               <div className="ribbon-group-controls">
-                <input type="color" aria-label="Map highlight tint" value={activeFillColor} onChange={(e) => setActiveFillColor(e.target.value)} style={{ width: 32, height: 30, border: 0, padding: 0, background: 'transparent' }} />
+                <input
+                  type="color"
+                  aria-label="Map highlight tint"
+                  value={activeFillColor}
+                  onChange={(e) => updateSelectedMap({ fillColor: e.target.value })}
+                  style={{ width: 32, height: 30, border: 0, padding: 0, background: 'transparent' }}
+                />
                 <label className="row" style={{ fontSize: '0.8rem', gap: 5 }}>
                   Opacity:
-                  <input type="range" min="0.08" max="0.6" step="0.02" value={activeFillOpacity} onChange={(e) => setActiveFillOpacity(Number(e.target.value))} style={{ width: 80, accentColor: 'var(--brand-primary)' }} />
+                  <input
+                    type="range"
+                    min="0.08"
+                    max="0.7"
+                    step="0.02"
+                    value={activeFillOpacity}
+                    onChange={(e) => updateSelectedMap({ fillOpacity: Number(e.target.value) })}
+                    style={{ width: 80, accentColor: 'var(--brand-primary)' }}
+                  />
                 </label>
               </div>
               <span className="ribbon-group-label">Fill / Tint</span>
+            </div>
+            <div className="ribbon-group">
+              <div className="ribbon-group-controls">
+                <label className="row" style={{ fontSize: '0.8rem', gap: 5 }}>
+                  Width:
+                  <input
+                    type="range"
+                    min="40"
+                    max="100"
+                    step="5"
+                    disabled={!selectedMap}
+                    value={activeWidthPct}
+                    onChange={(e) => updateSelectedMap({ widthPct: Number(e.target.value) })}
+                    style={{ width: 80, accentColor: 'var(--brand-primary)' }}
+                  />
+                  <span className="mono">{activeWidthPct}%</span>
+                </label>
+              </div>
+              <span className="ribbon-group-label">Size</span>
             </div>
           </>
         )}
@@ -442,15 +561,16 @@ export function LandReportEditor({
       <div className="page-header no-print">
         <div>
           <h1>{tr(lang, 'landReport')} Editor</h1>
-          <p>Edit directly on the A4 sheet below. Insert plots from Map Cart or Batwara CAD, sign, and export PDF/PNG.</p>
+          <p>Click any embedded map to customize its stroke, tint, opacity, and width from the Map Editing tab.</p>
         </div>
         <button
           type="button"
           className="btn btn-sm"
-          onClick={() =>
+          onClick={() => {
+            setSelectedMapId(null);
             update({
               id: makeId('rpt'),
-              title: 'New Land Report',
+              title: 'New Bihar Land Report',
               mouza: '',
               khataNo: '',
               plotNo: '',
@@ -463,8 +583,8 @@ export function LandReportEditor({
               entries: [{ id: makeId('row'), khata: '', khesra: '', rakba: '', color: '#145c43', owner: '' }],
               maps: [],
               signatures: {},
-            })
-          }
+            });
+          }}
         >
           <FilePlus2 size={14} aria-hidden="true" /> New Blank Report
         </button>
@@ -497,7 +617,7 @@ export function LandReportEditor({
                 color: '#103c2c',
               }}
             />
-            <div style={{ fontSize: '0.78em', color: '#4d6359' }}>ZameenCAD Draft Survey Sheet</div>
+            <div style={{ fontSize: '0.78em', color: '#4d6359' }}>ZameenCAD Bihar Draft Survey Sheet</div>
           </div>
 
           <div className="a4-meta-grid">
@@ -578,27 +698,64 @@ export function LandReportEditor({
 
           {report.maps.length > 0 && (
             <div className="a4-maps-grid">
-              {report.maps.map((m) => (
-                <div key={m.id} className="a4-map-box">
-                  <div className="row-between" style={{ marginBottom: 4 }}>
-                    <span style={{ fontSize: '0.78em', fontWeight: 700, color: '#163b2d' }}>{m.title}</span>
-                    <button
-                      type="button"
-                      className="no-print"
-                      aria-label={`Remove ${m.title}`}
-                      onClick={() => update({ maps: report.maps.filter((x) => x.id !== m.id) })}
-                      style={{ border: 0, background: 'transparent', color: 'var(--danger)', padding: 2 }}
-                    >
-                      <Trash2 size={13} />
-                    </button>
+              {report.maps.map((m) => {
+                const isSelected = m.id === selectedMapId;
+                return (
+                  <div
+                    key={m.id}
+                    role="button"
+                    tabIndex={0}
+                    className="a4-map-box"
+                    onClick={() => {
+                      setSelectedMapId(m.id);
+                      setRibbonTab('map');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedMapId(m.id);
+                        setRibbonTab('map');
+                      }
+                    }}
+                    style={{
+                      width: `${m.widthPct ?? 100}%`,
+                      marginInline: 'auto',
+                      borderColor: isSelected ? '#d96b27' : m.fillColor || '#2b4a3e',
+                      borderWidth: isSelected ? 2 : 1,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div className="row-between" style={{ marginBottom: 4 }}>
+                      <span style={{ fontSize: '0.78em', fontWeight: 700, color: '#163b2d' }}>{m.title}</span>
+                      <button
+                        type="button"
+                        className="no-print"
+                        aria-label={`Remove ${m.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (selectedMapId === m.id) setSelectedMapId(null);
+                          update({ maps: report.maps.filter((x) => x.id !== m.id) });
+                        }}
+                        style={{ border: 0, background: 'transparent', color: 'var(--danger)', padding: 2 }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    <img
+                      src={m.dataUrl || (m.svgMarkup ? svgToDataUrl(m.svgMarkup) : '')}
+                      alt={m.title}
+                      style={{
+                        width: '100%',
+                        maxHeight: 240,
+                        objectFit: 'contain',
+                        display: 'block',
+                        borderRadius: 2,
+                        opacity: m.vectorSource?.kind === 'plot' ? 1 : Math.min(1, m.fillOpacity + 0.55),
+                      }}
+                    />
                   </div>
-                  <img
-                    src={m.dataUrl || (m.svgMarkup ? svgToDataUrl(m.svgMarkup) : '')}
-                    alt={m.title}
-                    style={{ width: '100%', maxHeight: 240, objectFit: 'contain', display: 'block', borderRadius: 2 }}
-                  />
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

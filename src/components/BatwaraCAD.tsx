@@ -8,7 +8,7 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
-import { formatNumber, formatSplitBreakdown, getStatePreset } from '../data/units';
+import { formatNumber, formatSplitBreakdown, getActiveStandardBadge } from '../data/units';
 import type {
   BatwaraShareInput,
   Point2D,
@@ -18,6 +18,7 @@ import type {
   UnitPreferences,
 } from '../types';
 import {
+  isPolygonConvex,
   isPolygonSelfIntersecting,
   normalizeSvgVertices,
   polygonArea2D,
@@ -62,10 +63,19 @@ const PRESET_PLOTS: Array<{ id: string; label: string; pts: Point2D[] }> = [
   },
 ];
 
+interface DragSnapshot {
+  minX: number;
+  minY: number;
+  offX: number;
+  offY: number;
+  scale: number;
+}
+
 interface Props {
   prefs: UnitPreferences;
   savedPlots: SavedMapPlot[];
   incomingPlot: SavedMapPlot | null;
+  incomingProject: SavedBatwaraProject | null;
   onClearIncoming: () => void;
   onSaveProject: (proj: SavedBatwaraProject) => void;
   onAddMapToReport: (mapItem: ReportEmbeddedMap) => void;
@@ -77,6 +87,7 @@ export function BatwaraCAD({
   prefs,
   savedPlots,
   incomingPlot,
+  incomingProject,
   onClearIncoming,
   onSaveProject,
   onAddMapToReport,
@@ -84,6 +95,8 @@ export function BatwaraCAD({
   notify,
 }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const dragSnapRef = useRef<DragSnapshot | null>(null);
+
   const [projectName, setProjectName] = useState('Family Plot Batwara');
   const [polygon, setPolygon] = useState<Point2D[]>(PRESET_PLOTS[1].pts);
   const [angleDeg, setAngleDeg] = useState<number>(0);
@@ -91,6 +104,7 @@ export function BatwaraCAD({
   const [roadWidthFt, setRoadWidthFt] = useState<number>(0);
   const [snapFt, setSnapFt] = useState<number>(1);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [activeSnapshot, setActiveSnapshot] = useState<DragSnapshot | null>(null);
   const [shares, setShares] = useState<BatwaraShareInput[]>([
     { id: makeId('sh'), label: 'Share A', value: 1, color: SHARE_COLORS[0] },
     { id: makeId('sh'), label: 'Share B', value: 1, color: SHARE_COLORS[1] },
@@ -98,16 +112,28 @@ export function BatwaraCAD({
   ]);
 
   useEffect(() => {
-    if (incomingPlot && incomingPlot.localPoints && incomingPlot.localPoints.length >= 3) {
-      setPolygon(incomingPlot.localPoints);
+    if (incomingProject && incomingProject.polygon.length >= 3) {
+      setProjectName(incomingProject.name);
+      setPolygon(incomingProject.polygon.map((p) => ({ ...p })));
+      setAngleDeg(incomingProject.angleDeg);
+      setMode(incomingProject.mode);
+      setRoadWidthFt(incomingProject.roadWidthFt);
+      if (incomingProject.shares.length >= 2) {
+        setShares(incomingProject.shares.map((s) => ({ ...s })));
+      }
+      onClearIncoming();
+      notify(`Reopened Batwara project "${incomingProject.name}".`);
+    } else if (incomingPlot && incomingPlot.localPoints && incomingPlot.localPoints.length >= 3) {
+      setPolygon(incomingPlot.localPoints.map((p) => ({ ...p })));
       setProjectName(`${incomingPlot.name} — Batwara`);
       onClearIncoming();
       notify(`Loaded "${incomingPlot.name}" into Batwara CAD.`);
     }
-  }, [incomingPlot, onClearIncoming, notify]);
+  }, [incomingPlot, incomingProject, onClearIncoming, notify]);
 
-  const preset = getStatePreset(prefs.stateId);
+  const stdBadge = getActiveStandardBadge(prefs);
   const selfIntersecting = useMemo(() => isPolygonSelfIntersecting(polygon), [polygon]);
+  const isConvex = useMemo(() => (selfIntersecting ? false : isPolygonConvex(polygon)), [polygon, selfIntersecting]);
   const rawTotalSqFt = useMemo(() => (selfIntersecting ? 0 : polygonArea2D(polygon)), [polygon, selfIntersecting]);
 
   const effectiveWeights = useMemo(
@@ -127,24 +153,37 @@ export function BatwaraCAD({
 
   const SVG_W = 680;
   const SVG_H = 440;
-  const { transform, scale } = useMemo(() => normalizeSvgVertices(polygon, SVG_W, SVG_H, 52), [polygon]);
+  const PAD = 52;
 
-  const svgPointToWorld = (clientX: number, clientY: number): Point2D | null => {
-    const svg = svgRef.current;
-    if (!svg) return null;
-    const rect = svg.getBoundingClientRect();
-    const sx = ((clientX - rect.left) / rect.width) * SVG_W;
-    const sy = ((clientY - rect.top) / rect.height) * SVG_H;
+  const liveSnapshot = useMemo<DragSnapshot>(() => {
+    if (polygon.length === 0) return { minX: 0, minY: 0, offX: PAD, offY: PAD, scale: 1 };
     const minX = Math.min(...polygon.map((p) => p.x));
     const maxX = Math.max(...polygon.map((p) => p.x));
     const minY = Math.min(...polygon.map((p) => p.y));
     const maxY = Math.max(...polygon.map((p) => p.y));
     const w = Math.max(1e-3, maxX - minX);
     const h = Math.max(1e-3, maxY - minY);
+    const scale = Math.min((SVG_W - PAD * 2) / w, (SVG_H - PAD * 2) / h);
     const offX = (SVG_W - w * scale) / 2;
     const offY = (SVG_H - h * scale) / 2;
-    let wx = minX + (sx - offX) / scale;
-    let wy = minY + (sy - offY) / scale;
+    return { minX, minY, offX, offY, scale };
+  }, [polygon]);
+
+  // Freeze transform while dragging so canvas does not rescale under the cursor
+  const viewSnap = activeSnapshot ?? liveSnapshot;
+  const transform = (p: Point2D): Point2D => ({
+    x: viewSnap.offX + (p.x - viewSnap.minX) * viewSnap.scale,
+    y: viewSnap.offY + (p.y - viewSnap.minY) * viewSnap.scale,
+  });
+
+  const svgPointToWorld = (clientX: number, clientY: number, snap: DragSnapshot): Point2D | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    const sx = ((clientX - rect.left) / rect.width) * SVG_W;
+    const sy = ((clientY - rect.top) / rect.height) * SVG_H;
+    let wx = snap.minX + (sx - snap.offX) / snap.scale;
+    let wy = snap.minY + (sy - snap.offY) / snap.scale;
     if (snapFt > 0) {
       wx = Math.round(wx / snapFt) * snapFt;
       wy = Math.round(wy / snapFt) * snapFt;
@@ -153,16 +192,23 @@ export function BatwaraCAD({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (draggingIdx === null) return;
-    const wp = svgPointToWorld(e.clientX, e.clientY);
+    if (draggingIdx === null || !dragSnapRef.current) return;
+    const wp = svgPointToWorld(e.clientX, e.clientY, dragSnapRef.current);
     if (!wp) return;
     setPolygon((prev) => prev.map((p, i) => (i === draggingIdx ? wp : p)));
   };
 
+  const endDrag = () => {
+    setDraggingIdx(null);
+    dragSnapRef.current = null;
+    setActiveSnapshot(null);
+  };
+
   const buildSnapshotSvg = (): string => {
+    const { transform: normTransform } = normalizeSvgVertices(polygon, SVG_W, SVG_H, PAD);
     const outer = polygon
       .map((p) => {
-        const q = transform(p);
+        const q = normTransform(p);
         return `${q.x.toFixed(1)},${q.y.toFixed(1)}`;
       })
       .join(' ');
@@ -171,11 +217,11 @@ export function BatwaraCAD({
         .map((poly, idx) => {
           const pts = poly
             .map((p) => {
-              const q = transform(p);
+              const q = normTransform(p);
               return `${q.x.toFixed(1)},${q.y.toFixed(1)}`;
             })
             .join(' ');
-          const c = transform(polygonCentroid2D(poly));
+          const c = normTransform(polygonCentroid2D(poly));
           const sh = shares[idx];
           const area = partition.areasSqFt[idx] ?? 0;
           return `<polygon points="${pts}" fill="${escapeXml(sh?.color ?? '#145c43')}" fill-opacity="0.28" stroke="${escapeXml(sh?.color ?? '#145c43')}" stroke-width="2" />
@@ -186,7 +232,7 @@ export function BatwaraCAD({
     const roadEl = partition?.roadPolygon
       ? `<polygon points="${partition.roadPolygon
           .map((p) => {
-            const q = transform(p);
+            const q = normTransform(p);
             return `${q.x.toFixed(1)},${q.y.toFixed(1)}`;
           })
           .join(' ')}" fill="#94a3b8" fill-opacity="0.45" stroke="#475569" stroke-dasharray="6 4" stroke-width="1.5" />`
@@ -229,6 +275,11 @@ ${shareEls}
       id: makeId('rmap'),
       title: `${projectName} (${angleDeg}° cut)`,
       svgMarkup: buildSnapshotSvg(),
+      vectorSource: {
+        kind: 'batwara',
+        points: polygon.map((p) => ({ ...p })),
+        label: projectName,
+      },
       strokeWidthMm: 0.4,
       labelScale: 1,
       fillColor: '#145c43',
@@ -249,6 +300,12 @@ ${shareEls}
     const img = new Image();
     const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
+
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      notify('Could not export Batwara PNG.');
+    };
+
     img.onload = () => {
       const canvas = document.createElement('canvas');
       canvas.width = SVG_W * 2;
@@ -260,15 +317,17 @@ ${shareEls}
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         canvas.toBlob((pngBlob) => {
           if (pngBlob) {
+            const pngUrl = URL.createObjectURL(pngBlob);
             const a = document.createElement('a');
-            a.href = URL.createObjectURL(pngBlob);
+            a.href = pngUrl;
             a.download = `${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.png`;
             a.click();
+            setTimeout(() => URL.revokeObjectURL(pngUrl), 1500);
           }
+          notify('Exported Batwara PNG.');
         });
       }
       URL.revokeObjectURL(url);
-      notify('Exported Batwara PNG.');
     };
     img.src = url;
   };
@@ -335,9 +394,9 @@ ${shareEls}
                     </optgroup>
                   )}
                 </select>
-                <label className="row" style={{ fontSize: '0.8rem', fontWeight: 600, gap: 4 }}>
+                <label htmlFor="cad-snap" className="row" style={{ fontSize: '0.8rem', fontWeight: 600, gap: 4 }}>
                   Snap:
-                  <select className="select" style={{ width: 'auto', minBlockSize: 30, padding: '2px 6px', fontSize: '0.78rem' }} value={snapFt} onChange={(e) => setSnapFt(Number(e.target.value))}>
+                  <select id="cad-snap" className="select" style={{ width: 'auto', minBlockSize: 30, padding: '2px 6px', fontSize: '0.78rem' }} value={snapFt} onChange={(e) => setSnapFt(Number(e.target.value))}>
                     <option value={0}>Off</option>
                     <option value={0.5}>0.5 ft</option>
                     <option value={1}>1 ft</option>
@@ -355,8 +414,8 @@ ${shareEls}
               className="cad-svg"
               viewBox={`0 0 ${SVG_W} ${SVG_H}`}
               onPointerMove={handlePointerMove}
-              onPointerUp={() => setDraggingIdx(null)}
-              onPointerLeave={() => setDraggingIdx(null)}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
               role="img"
               aria-label="Interactive Batwara CAD polygon divider canvas"
             >
@@ -414,7 +473,6 @@ ${shareEls}
                 );
               })}
 
-              {/* Outer boundary + draggable corners */}
               <polygon
                 points={polygon.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ')}
                 fill="none"
@@ -448,6 +506,8 @@ ${shareEls}
                       style={{ cursor: 'grab' }}
                       onPointerDown={(e) => {
                         e.currentTarget.setPointerCapture(e.pointerId);
+                        dragSnapRef.current = liveSnapshot;
+                        setActiveSnapshot(liveSnapshot);
                         setDraggingIdx(idx);
                       }}
                     />
@@ -467,6 +527,13 @@ ${shareEls}
             </div>
           )}
 
+          {!selfIntersecting && !isConvex && (
+            <div className="alert alert-warn">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>Concave (inward-bending) plot detected. Half-plane clipping assumes convexity — verify strip boundaries before finalizing.</span>
+            </div>
+          )}
+
           {mode === 'percent' && Math.abs(percentSum - 100) > 0.01 && (
             <div className="alert alert-warn">
               <AlertTriangle size={16} aria-hidden="true" />
@@ -482,7 +549,7 @@ ${shareEls}
                   <th>Weight</th>
                   <th>Sq.ft</th>
                   <th>Dismil</th>
-                  <th>Split ({preset.name})</th>
+                  <th>Split ({stdBadge})</th>
                 </tr>
               </thead>
               <tbody>
@@ -604,6 +671,7 @@ ${shareEls}
                 />
                 <input
                   className="input"
+                  aria-label="Shareholder name"
                   style={{ minBlockSize: 34, padding: '4px 8px', fontSize: '0.84rem' }}
                   value={sh.label}
                   onChange={(e) => setShares((p) => p.map((x) => (x.id === sh.id ? { ...x, label: e.target.value } : x)))}
@@ -611,6 +679,7 @@ ${shareEls}
                 {mode !== 'equal' && (
                   <input
                     className="input mono"
+                    aria-label={`${sh.label} share value`}
                     type="number"
                     min="0.1"
                     step="any"

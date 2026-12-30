@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { tr } from '../data/i18n';
 import type { Lang } from '../data/i18n';
-import { EXACT_CONSTANTS, formatAreaPrimary, getEffectiveLaggiHath, getStatePreset } from '../data/units';
+import { formatAreaPrimary, getActiveBiharFactors, getActiveStandardBadge, formatNumber } from '../data/units';
 import type { AppRoute, GeometryToolId, RecordsTabId, SavedMapPlot, UnitPreferences } from '../types';
 
 interface Props {
@@ -49,8 +49,8 @@ export function HomeView({
   onOpenSettings,
   onOpenCalc,
 }: Props) {
-  const preset = getStatePreset(prefs.stateId);
-  const laggi = getEffectiveLaggiHath(prefs);
+  const stdBadge = getActiveStandardBadge(prefs);
+  const factors = getActiveBiharFactors(prefs);
 
   const tools = [
     { label: "Heron's Triangle", sub: '3-side irregular plot', icon: Triangle, action: () => onOpenGeometry('heron') },
@@ -59,7 +59,7 @@ export function HomeView({
     { label: 'Right Triangle', sub: 'Base × Height ÷ 2', icon: TriangleRight, action: () => onOpenGeometry('right') },
     { label: 'Square Area', sub: 'Multi-square sum', icon: Square, action: () => onOpenGeometry('square') },
     { label: 'Rectangle Area', sub: 'Length × Width sum', icon: RectangleHorizontal, action: () => onOpenGeometry('rectangle') },
-    { label: 'Unit Conversion', sub: 'All regional units', icon: ArrowLeftRight, action: () => onNavigate('converter') },
+    { label: 'Unit Conversion', sub: 'Bihar Laggi & Kattha', icon: ArrowLeftRight, action: () => onNavigate('converter') },
     { label: 'Satellite Map', sub: 'ArcGIS imagery & GPS', icon: MapIcon, featured: true, action: () => onNavigate('map') },
     { label: 'Land Calculator', sub: 'Simple & Units (=)', icon: Calculator, featured: true, action: onOpenCalc },
   ];
@@ -68,17 +68,21 @@ export function HomeView({
     <div>
       <section className="home-hero">
         <div>
-          <h1>{tr(lang, 'appName')} Studio</h1>
+          <h1>{tr(lang, 'appName')} Bihar</h1>
           <p>
-            Offline-first land measurement, regional conversion, satellite pin plotting, CAD Batwara
-            division, and printable A4 reports — zero sign-in, zero ads.
+            Offline-first Bihar land measurement with district Laggi &amp; Kattha presets,
+            satellite pin plotting, CAD Batwara division, and printable A4 reports.
           </p>
         </div>
         <div className="home-hero-actions">
-          <button type="button" className="btn" style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.34)' }} onClick={onOpenSettings}>
+          <button
+            type="button"
+            className="btn"
+            style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', borderColor: 'rgba(255,255,255,0.34)' }}
+            onClick={onOpenSettings}
+          >
             <MapPin size={15} aria-hidden="true" />
-            {preset.name}
-            {(prefs.stateId === 'bihar' || prefs.stateId === 'jharkhand') && ` · ${laggi}H (${(laggi * EXACT_CONSTANTS.FT_PER_HATH).toFixed(2)} ft)`}
+            {stdBadge} ({formatNumber(factors.kattha, 0)} sq.ft)
           </button>
           <button type="button" className="btn btn-terra" onClick={() => onNavigate('map')}>
             <MapIcon size={15} aria-hidden="true" /> Open Satellite Map
@@ -170,7 +174,7 @@ export function HomeView({
             <span className="tool-tile-icon"><FileImage size={18} aria-hidden="true" /></span>
             <div>
               <div className="tool-tile-label">Image to PDF</div>
-              <div className="tool-tile-sub">Merge JPG/PNG locally</div>
+              <div className="tool-tile-sub">Merge JPG/PNG/WebP</div>
             </div>
           </button>
           <button type="button" className="tool-tile" onClick={() => onOpenRecords('history')}>

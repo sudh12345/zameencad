@@ -41,10 +41,43 @@ interface Props {
   onDeleteReport: (id: string) => void;
   onClearHistory: () => void;
   onOpenPlotInBatwara: (plot: SavedMapPlot) => void;
+  onOpenBatwaraProject: (proj: SavedBatwaraProject) => void;
   onAddPlotToReport: (plot: SavedMapPlot) => void;
   onOpenReport: (doc: ReportDocument) => void;
   onRestoreBackup: (payload: AppBackupPayload) => void;
   notify: (msg: string) => void;
+}
+
+async function normalizeImageForPdf(dataUrl: string): Promise<{ url: string; format: 'JPEG' | 'PNG'; width: number; height: number }> {
+  const imgEl = new Image();
+  await new Promise<void>((resolve, reject) => {
+    imgEl.onload = () => resolve();
+    imgEl.onerror = () => reject(new Error('Failed to decode image file.'));
+    imgEl.src = dataUrl;
+  });
+
+  if (dataUrl.startsWith('data:image/png')) {
+    return { url: dataUrl, format: 'PNG', width: imgEl.width, height: imgEl.height };
+  }
+  if (dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')) {
+    return { url: dataUrl, format: 'JPEG', width: imgEl.width, height: imgEl.height };
+  }
+
+  // Convert WebP / GIF / BMP / etc. to JPEG via offscreen canvas for jsPDF compatibility
+  const canvas = document.createElement('canvas');
+  canvas.width = imgEl.naturalWidth || imgEl.width;
+  canvas.height = imgEl.naturalHeight || imgEl.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas unavailable for image conversion.');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(imgEl, 0, 0);
+  return {
+    url: canvas.toDataURL('image/jpeg', 0.92),
+    format: 'JPEG',
+    width: canvas.width,
+    height: canvas.height,
+  };
 }
 
 export function RecordsView({
@@ -60,6 +93,7 @@ export function RecordsView({
   onDeleteReport,
   onClearHistory,
   onOpenPlotInBatwara,
+  onOpenBatwaraProject,
   onAddPlotToReport,
   onOpenReport,
   onRestoreBackup,
@@ -69,12 +103,13 @@ export function RecordsView({
   const imgRef = useRef<HTMLInputElement>(null);
   const [images, setImages] = useState<ImgItem[]>([]);
   const [pdfOrientation, setPdfOrientation] = useState<'portrait' | 'landscape'>('portrait');
-  const [pdfName, setPdfName] = useState('ZameenCAD_Documents');
+  const [pdfName, setPdfName] = useState('ZameenCAD_Bihar_Documents');
+  const [merging, setMerging] = useState(false);
 
   const exportBackup = () => {
     const payload = buildBackupPayload({ preferences: prefs, plots, batwaraProjects, reports, history });
     downloadTextFile(
-      `zameencad_backup_${new Date().toISOString().slice(0, 10)}.zmap.json`,
+      `zameencad_bihar_backup_${new Date().toISOString().slice(0, 10)}.zmap.json`,
       JSON.stringify(payload, null, 2),
       'application/json'
     );
@@ -88,12 +123,13 @@ export function RecordsView({
     reader.onload = () => {
       const parsed = typeof reader.result === 'string' ? parseBackupPayload(reader.result) : null;
       if (!parsed) {
-        notify('Invalid .zmap.json backup file.');
+        notify('Invalid or corrupted .zmap.json backup file.');
         return;
       }
       onRestoreBackup(parsed);
-      notify(`Restored backup (${parsed.plots.length} plots, ${parsed.reports.length} reports).`);
+      notify(`Restored backup (${parsed.plots.length} plots, ${parsed.batwaraProjects.length} batwara, ${parsed.reports.length} reports).`);
     };
+    reader.onerror = () => notify('Could not read the selected backup file.');
     reader.readAsText(file);
     e.target.value = '';
   };
@@ -110,6 +146,7 @@ export function RecordsView({
           ]);
         }
       };
+      reader.onerror = () => notify(`Could not read image "${file.name}".`);
       reader.readAsDataURL(file);
     });
     e.target.value = '';
@@ -117,26 +154,28 @@ export function RecordsView({
 
   const generateImagesPdf = async () => {
     if (images.length === 0) return;
-    const pdf = new jsPDF({ orientation: pdfOrientation, unit: 'mm', format: 'a4' });
-    const pw = pdf.internal.pageSize.getWidth();
-    const ph = pdf.internal.pageSize.getHeight();
-    const margin = 10;
+    setMerging(true);
+    try {
+      const pdf = new jsPDF({ orientation: pdfOrientation, unit: 'mm', format: 'a4' });
+      const pw = pdf.internal.pageSize.getWidth();
+      const ph = pdf.internal.pageSize.getHeight();
+      const margin = 10;
 
-    for (let i = 0; i < images.length; i++) {
-      if (i > 0) pdf.addPage();
-      const imgEl = new Image();
-      await new Promise<void>((resolve) => {
-        imgEl.onload = () => resolve();
-        imgEl.src = images[i].dataUrl;
-      });
-      const ratio = Math.min((pw - margin * 2) / imgEl.width, (ph - margin * 2) / imgEl.height);
-      const iw = imgEl.width * ratio;
-      const ih = imgEl.height * ratio;
-      const format = images[i].dataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
-      pdf.addImage(images[i].dataUrl, format, (pw - iw) / 2, (ph - ih) / 2, iw, ih);
+      for (let i = 0; i < images.length; i++) {
+        if (i > 0) pdf.addPage();
+        const normalized = await normalizeImageForPdf(images[i].dataUrl);
+        const ratio = Math.min((pw - margin * 2) / normalized.width, (ph - margin * 2) / normalized.height);
+        const iw = normalized.width * ratio;
+        const ih = normalized.height * ratio;
+        pdf.addImage(normalized.url, normalized.format, (pw - iw) / 2, (ph - ih) / 2, iw, ih);
+      }
+      pdf.save(`${pdfName.replaceAll(/\s+/g, '_') || 'documents'}.pdf`);
+      notify(`Created PDF with ${images.length} page(s).`);
+    } catch (err) {
+      notify(err instanceof Error ? `PDF error: ${err.message}` : 'Failed to generate PDF from images.');
+    } finally {
+      setMerging(false);
     }
-    pdf.save(`${pdfName.replaceAll(/\s+/g, '_') || 'documents'}.pdf`);
-    notify(`Created PDF with ${images.length} page(s).`);
   };
 
   return (
@@ -231,12 +270,17 @@ export function RecordsView({
                     {b.shares.length} shares · {b.angleDeg}° cut · {formatSplitBreakdown(b.totalAreaSqFt, prefs)}
                   </div>
                   <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                    {new Date(b.createdAt).toLocaleString()}
+                    Mode: {b.mode} · Road: {b.roadWidthFt} ft · {new Date(b.createdAt).toLocaleString()}
                   </div>
                 </div>
-                <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={`Delete ${b.name}`} onClick={() => onDeleteBatwara(b.id)}>
-                  <Trash2 size={14} />
-                </button>
+                <div className="row">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenBatwaraProject(b)}>
+                    <GitBranch size={13} aria-hidden="true" /> Open in Batwara CAD
+                  </button>
+                  <button type="button" className="btn btn-danger btn-icon btn-sm" aria-label={`Delete ${b.name}`} onClick={() => onDeleteBatwara(b.id)}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
               </div>
             ))
           )}
@@ -280,20 +324,20 @@ export function RecordsView({
                 <FileImage size={16} aria-hidden="true" /> Select Images (JPG / PNG / WebP)
               </button>
               <input ref={imgRef} type="file" accept="image/*" multiple hidden onChange={handleAddImages} />
-              <input className="input" style={{ width: 200 }} value={pdfName} onChange={(e) => setPdfName(e.target.value)} aria-label="PDF file name" />
-              <select className="select" style={{ width: 'auto' }} value={pdfOrientation} onChange={(e) => setPdfOrientation(e.target.value as 'portrait' | 'landscape')}>
+              <input className="input" style={{ width: 210 }} value={pdfName} onChange={(e) => setPdfName(e.target.value)} aria-label="PDF file name" />
+              <select aria-label="PDF page orientation" className="select" style={{ width: 'auto' }} value={pdfOrientation} onChange={(e) => setPdfOrientation(e.target.value as 'portrait' | 'landscape')}>
                 <option value="portrait">A4 Portrait</option>
                 <option value="landscape">A4 Landscape</option>
               </select>
             </div>
-            <button type="button" className="btn btn-terra" disabled={images.length === 0} onClick={generateImagesPdf}>
-              <Download size={15} aria-hidden="true" /> Merge &amp; Download PDF
+            <button type="button" className="btn btn-terra" disabled={images.length === 0 || merging} onClick={generateImagesPdf}>
+              <Download size={15} aria-hidden="true" /> {merging ? 'Building PDF…' : 'Merge & Download PDF'}
             </button>
           </div>
 
           {images.length === 0 ? (
             <div style={{ padding: 30, textAlign: 'center', border: '1.5px dashed var(--border-strong)', borderRadius: 10, color: 'var(--text-secondary)' }}>
-              Add scanned Khatiyan, map photos, or deeds to combine into one A4 PDF completely offline.
+              Add scanned Khatiyan, map photos, or deeds (JPG, PNG, or WebP) to combine into one A4 PDF completely offline.
             </div>
           ) : (
             <div className="stack" style={{ gap: 8 }}>

@@ -297,6 +297,23 @@ export function isPolygonSelfIntersecting(xy: Point2D[]): boolean {
   return false;
 }
 
+export function isPolygonConvex(pts: Point2D[]): boolean {
+  const n = pts.length;
+  if (n < 3) return false;
+  let sign = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const c = pts[(i + 2) % n];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(cross) < 1e-6) continue;
+    const currSign = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = currSign;
+    else if (currSign !== sign) return false;
+  }
+  return sign !== 0;
+}
+
 export function polygonArea2D(pts: Point2D[]): number {
   if (pts.length < 3) return 0;
   let sum = 0;
@@ -344,6 +361,7 @@ export function polygonCentroid2D(pts: Point2D[]): Point2D {
 export function calcLatLngPolygonMetrics(points: LatLngPoint[]) {
   const edgesM: number[] = [];
   let perimeterM = 0;
+  let openPathM = 0;
   for (let i = 0; i < points.length; i++) {
     if (points.length >= 2) {
       const next = (i + 1) % points.length;
@@ -351,6 +369,7 @@ export function calcLatLngPolygonMetrics(points: LatLngPoint[]) {
       const d = wgs84EdgeMeters(points[i], points[next]);
       edgesM.push(d);
       perimeterM += d;
+      if (i < points.length - 1) openPathM += d;
     }
   }
   const localFt = projectLatLngToLocalFt(points);
@@ -361,6 +380,8 @@ export function calcLatLngPolygonMetrics(points: LatLngPoint[]) {
     sqM: sqFt * EXACT_CONSTANTS.SQM_PER_SQFT,
     perimeterM,
     perimeterFt: perimeterM * EXACT_CONSTANTS.FT_PER_M,
+    openPathM,
+    openPathFt: openPathM * EXACT_CONSTANTS.FT_PER_M,
     edgesM,
     localFt,
     selfIntersecting,

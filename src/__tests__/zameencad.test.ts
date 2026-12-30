@@ -1,0 +1,225 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BASE_AREA_UNITS,
+  BASE_LENGTH_UNITS,
+  BIHAR_UNIT_STANDARDS,
+  DEFAULT_PREFERENCES,
+  EXACT_CONSTANTS,
+  formatSplitBreakdown,
+  getActiveAreaUnits,
+  getActiveBiharFactors,
+  getActiveLengthUnits,
+  getBiharLaggiFactors,
+} from '../data/units';
+import { evaluateSafeExpression } from '../utils/calcParser';
+import {
+  calcFourSidedPlot,
+  calcHeronTriangle,
+  calcLatLngPolygonMetrics,
+  calcParallelPlot,
+  calcRectangle,
+  isPolygonConvex,
+  isPolygonSelfIntersecting,
+  polygonArea2D,
+  splitPolygonByShares,
+} from '../utils/geometry';
+import { parseBackupPayload, sanitizePreferences } from '../utils/storage';
+
+describe('Bihar Unit Engine', () => {
+  it('computes 5.5 Hath Patna standard exactly', () => {
+    const f = getBiharLaggiFactors(5.5);
+    expect(f.laggiFt).toBeCloseTo(8.25, 6);
+    expect(f.dhur).toBeCloseTo(68.0625, 6);
+    expect(f.kattha).toBeCloseTo(1361.25, 6);
+    expect(f.bigha).toBeCloseTo(27225, 6);
+    expect(f.kattha / EXACT_CONSTANTS.SQFT_PER_DECIMAL).toBeCloseTo(3.125, 6);
+  });
+
+  it('supports Mithila 1,760 and Tirhut 1,900 rounded belt presets plus exact ladder', () => {
+    const mithila = getActiveBiharFactors({ ...DEFAULT_PREFERENCES, standardId: 'kattha_1760' });
+    expect(mithila.kattha).toBe(1760);
+    expect(mithila.dhur).toBe(88);
+    expect(mithila.bigha).toBe(35200);
+
+    const tirhut = getActiveBiharFactors({ ...DEFAULT_PREFERENCES, standardId: 'kattha_1900' });
+    expect(tirhut.kattha).toBe(1900);
+    expect(tirhut.dhur).toBe(95);
+    expect(tirhut.bigha).toBe(38000);
+
+    const exact625 = getActiveBiharFactors({ ...DEFAULT_PREFERENCES, standardId: 'laggi_6.25' });
+    expect(exact625.kattha).toBeCloseTo(1757.8125, 4);
+
+    const exact65 = getActiveBiharFactors({ ...DEFAULT_PREFERENCES, standardId: 'laggi_6.5' });
+    expect(exact65.kattha).toBeCloseTo(1901.25, 4);
+  });
+
+  it('contains only Bihar units and Bihar survey length units', () => {
+    const areaIds = Object.keys(BASE_AREA_UNITS);
+    for (const removed of ['lecha', 'biswa', 'biswansi', 'guntha', 'cent', 'kanal', 'marla', 'ground']) {
+      expect(areaIds).not.toContain(removed);
+    }
+    expect(areaIds).toEqual(expect.arrayContaining(['bigha', 'katha', 'dhur', 'dhurki', 'furki', 'kanwa', 'dismil', 'sqkadi']));
+
+    const lengthIds = Object.keys(BASE_LENGTH_UNITS);
+    expect(lengthIds).toEqual(expect.arrayContaining(['ft', 'kadi', 'jarib', 'hath', 'laggi', 'bitta', 'yard', 'm', 'inch', 'cm']));
+    expect(BASE_LENGTH_UNITS.bitta.factorToFt).toBe(0.75);
+    expect(BIHAR_UNIT_STANDARDS.length).toBe(14);
+  });
+
+  it('supports dual custom overrides (Kattha sq.ft and Laggi Hath) with Furki/Kanwa scaling', () => {
+    const byKattha = { ...DEFAULT_PREFERENCES, customKatthaSqFt: 1600, customLaggiHath: null };
+    const fK = getActiveBiharFactors(byKattha);
+    expect(fK.kattha).toBe(1600);
+    expect(fK.dhur).toBe(80);
+    expect(fK.dhurki).toBe(4);
+    expect(fK.furki).toBeCloseTo(0.2, 6);
+    expect(fK.kanwa).toBe(100);
+
+    const units = getActiveAreaUnits(byKattha);
+    expect(units.find((u) => u.id === 'furki')?.factorToSqFt).toBeCloseTo(0.2, 6);
+    expect(units.find((u) => u.id === 'kanwa')?.factorToSqFt).toBe(100);
+
+    const lenUnits = getActiveLengthUnits({ ...DEFAULT_PREFERENCES, customLaggiHath: 7, customKatthaSqFt: null });
+    expect(lenUnits.find((u) => u.id === 'laggi')?.factorToFt).toBe(10.5);
+  });
+
+  it('decomposes 4.8 Dismil and enforces carry-over rounding with zero 20 Dhur / 20 Kattha', () => {
+    const sqFt48 = 4.8 * EXACT_CONSTANTS.SQFT_PER_DECIMAL; // 2090.88 sq.ft
+    expect(formatSplitBreakdown(sqFt48, DEFAULT_PREFERENCES)).toBe('1 Kattha, 10 Dhur, 14.4 Dhurki');
+
+    expect(formatSplitBreakdown(1361.24999, DEFAULT_PREFERENCES)).toBe('1 Kattha, 0 Dhur');
+    expect(formatSplitBreakdown(27224.99999, DEFAULT_PREFERENCES)).toBe('1 Bigha, 0 Kattha, 0 Dhur');
+
+    for (let sq = 0; sq <= 30000; sq += 68.0625 - 0.001) {
+      const text = formatSplitBreakdown(sq, DEFAULT_PREFERENCES);
+      expect(text).not.toMatch(/\b20 Dhur\b/);
+      expect(text).not.toMatch(/\b20 Kattha\b/);
+    }
+  });
+});
+
+describe('Storage Migration & Backup Validation', () => {
+  it('migrates legacy non-Bihar preferences cleanly', () => {
+    const migrated = sanitizePreferences({
+      country: 'India',
+      stateId: 'assam',
+      unitSizeId: 'laggi_6',
+      selectedAreaUnitIds: ['lecha', 'biswa', 'dismil'],
+      measuringUnitId: 'nonexistent',
+      customKatthaSqFt: 1800,
+      customLaggiHath: 6,
+    });
+    expect(migrated.standardId).toBe('laggi_6');
+    expect(migrated.selectedAreaUnitIds).toEqual(['dismil']);
+    expect(migrated.measuringUnitId).toBe('ft');
+    // customKatthaSqFt takes precedence and clears customLaggiHath
+    expect(migrated.customKatthaSqFt).toBe(1800);
+    expect(migrated.customLaggiHath).toBeNull();
+  });
+
+  it('validates backup payload arrays strictly', () => {
+    expect(parseBackupPayload('{bad json')).toBeNull();
+    expect(parseBackupPayload(JSON.stringify({ format: 'wrong' }))).toBeNull();
+    expect(parseBackupPayload(JSON.stringify({ format: 'zameencad_portable_project', plots: 'not-array' }))).toBeNull();
+
+    const parsed = parseBackupPayload(
+      JSON.stringify({
+        format: 'zameencad_portable_project',
+        preferences: { standardId: 'kattha_1760' },
+        plots: [{ id: 'p1', name: 'Valid', areaSqFt: 1760 }, { bad: true }],
+        batwaraProjects: [{ id: 'b1', name: 'B1', polygon: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }], shares: [] }],
+        reports: [{ id: 'r1', title: 'R1', entries: [], maps: [] }],
+        history: [{ id: 'h1', title: 'Calc', primaryResult: '1 Kattha' }],
+      })
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed?.plots).toHaveLength(1);
+    expect(parsed?.preferences.standardId).toBe('kattha_1760');
+  });
+});
+
+describe('Safe Calculator Parser', () => {
+  it('evaluates arithmetic, unicode operators, sqrt, percent, and parentheses', () => {
+    expect(evaluateSafeExpression('(82.5 × 33) + √(1600)')).toBeCloseTo(2762.5, 6);
+    expect(evaluateSafeExpression('100 ÷ 4 − 5')).toBe(20);
+    expect(evaluateSafeExpression('200 + 10%')).toBeCloseTo(200.1, 6);
+    expect(evaluateSafeExpression('√81')).toBe(9);
+  });
+
+  it('rejects division by zero, negative sqrt, and injected code', () => {
+    expect(() => evaluateSafeExpression('10 / 0')).toThrow(/zero/i);
+    expect(() => evaluateSafeExpression('sqrt(-4)')).toThrow(/negative/i);
+    expect(() => evaluateSafeExpression('alert(1)')).toThrow();
+    expect(() => evaluateSafeExpression('')).toThrow();
+  });
+});
+
+describe('Geometry, WGS84 Open vs Closed Distance & Batwara CAD', () => {
+  it('computes Heron, quad4, rectangle, and Amin parallel plots accurately', () => {
+    expect(calcRectangle('82.5', '33', 1).sqFt).toBeCloseTo(2722.5, 6);
+    expect(calcHeronTriangle('30', '40', '50', 1).sqFt).toBeCloseTo(600, 6);
+    expect(calcFourSidedPlot('40', '30', '40', '30', '50', 'AC', 1).sqFt).toBeCloseTo(1200, 6);
+    const amin = calcParallelPlot('80', '76', '40', '44', 1);
+    expect(amin.sqFt).toBeCloseTo(3276, 6);
+    expect(amin.warnings.length).toBeGreaterThan(0);
+  });
+
+  it('distinguishes open-path distance from closed-loop perimeter in WGS84 metrics', () => {
+    const pts = [
+      { lat: 25.5941, lng: 85.1376 },
+      { lat: 25.5941, lng: 85.1376 + 100 / (111319.5 * Math.cos((25.5941 * Math.PI) / 180)) },
+      { lat: 25.5941 + 100 / 110785, lng: 85.1376 + 100 / (111319.5 * Math.cos((25.5941 * Math.PI) / 180)) },
+      { lat: 25.5941 + 100 / 110785, lng: 85.1376 },
+    ];
+    const m = calcLatLngPolygonMetrics(pts);
+    expect(m.sqM).toBeGreaterThan(9950);
+    expect(m.sqM).toBeLessThan(10050);
+    // 4-sided 100m square: openPathM omits closing 4th edge (~300m vs ~400m)
+    expect(m.openPathM).toBeGreaterThan(295);
+    expect(m.openPathM).toBeLessThan(305);
+    expect(m.perimeterM).toBeGreaterThan(395);
+    expect(m.perimeterM).toBeLessThan(405);
+    expect(m.perimeterM - m.openPathM).toBeGreaterThan(95);
+  });
+
+  it('detects convex, concave, and self-intersecting polygons', () => {
+    const square = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+      { x: 0, y: 100 },
+    ];
+    const lShape = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 50 },
+      { x: 50, y: 50 },
+      { x: 50, y: 100 },
+      { x: 0, y: 100 },
+    ];
+    const bowtie = [
+      { x: 0, y: 0 },
+      { x: 100, y: 100 },
+      { x: 100, y: 0 },
+      { x: 0, y: 100 },
+    ];
+    expect(isPolygonConvex(square)).toBe(true);
+    expect(isPolygonConvex(lShape)).toBe(false);
+    expect(isPolygonSelfIntersecting(bowtie)).toBe(true);
+  });
+
+  it('conserves total area and honors share ratios in Batwara CAD splits', () => {
+    const poly = [
+      { x: 0, y: 14 },
+      { x: 148, y: 0 },
+      { x: 162, y: 92 },
+      { x: 10, y: 102 },
+    ];
+    const orig = polygonArea2D(poly);
+    const split = splitPolygonByShares(poly, [2, 1, 1], 37, 8);
+    const sum = split.areasSqFt.reduce((a, b) => a + b, 0) + split.roadAreaSqFt;
+    expect(Math.abs(orig - sum)).toBeLessThan(0.05);
+    expect(split.areasSqFt[0] / split.areasSqFt[1]).toBeCloseTo(2, 3);
+    expect(split.areasSqFt[1] / split.areasSqFt[2]).toBeCloseTo(1, 3);
+  });
+});

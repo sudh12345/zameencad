@@ -3,12 +3,12 @@ import { Plus, Trash2 } from 'lucide-react';
 import {
   BASE_AREA_UNITS,
   BASE_LENGTH_UNITS,
+  BIHAR_UNIT_STANDARDS,
   EXACT_CONSTANTS,
-  STATE_PRESETS,
+  formatNumber,
   getActiveAreaUnits,
+  getActiveBiharFactors,
   getActiveLengthUnits,
-  getEffectiveLaggiHath,
-  getStatePreset,
 } from '../data/units';
 import type { UnitPreferences } from '../types';
 import { makeId } from '../utils/storage';
@@ -23,10 +23,11 @@ interface Props {
 }
 
 export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: Props) {
-  const preset = getStatePreset(prefs.stateId);
+  const popularStandards = BIHAR_UNIT_STANDARDS.filter((s) => s.group === 'popular');
+  const ladderStandards = BIHAR_UNIT_STANDARDS.filter((s) => s.group === 'ladder');
   const activeAreaUnits = getActiveAreaUnits(prefs);
   const activeLengthUnits = getActiveLengthUnits(prefs);
-  const effectiveLaggi = getEffectiveLaggiHath(prefs);
+  const factors = getActiveBiharFactors(prefs);
 
   const [lenName, setLenName] = useState('');
   const [lenVal, setLenVal] = useState('');
@@ -35,18 +36,6 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
   const [areaName, setAreaName] = useState('');
   const [areaVal, setAreaVal] = useState('');
   const [areaBase, setAreaBase] = useState('sqft');
-
-  const handleStateChange = (stateId: string) => {
-    const nextPreset = getStatePreset(stateId);
-    onChange({
-      ...prefs,
-      country: nextPreset.country,
-      stateId: nextPreset.id,
-      unitSizeId: nextPreset.defaultUnitSizeId,
-      customLaggiHath: null,
-      selectedAreaUnitIds: [...nextPreset.defaultSelectedUnitIds],
-    });
-  };
 
   const toggleAreaUnit = (id: string) => {
     const exists = prefs.selectedAreaUnitIds.includes(id);
@@ -72,7 +61,13 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
       ...prefs,
       customLengthUnits: [
         ...prefs.customLengthUnits,
-        { id: makeId('clen'), name: n, factorToBase: v * baseFactor, baseUnitLabel: `${v} ${lenBase}`, createdAt: new Date().toISOString() },
+        {
+          id: makeId('clen'),
+          name: n,
+          factorToBase: v * baseFactor,
+          baseUnitLabel: `${v} ${lenBase}`,
+          createdAt: new Date().toISOString(),
+        },
       ],
     });
     setLenName('');
@@ -87,13 +82,22 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
       notify('Enter a valid custom area unit name and positive value.');
       return;
     }
-    const baseFactor = activeAreaUnits.find((u) => u.id === areaBase)?.factorToSqFt ?? BASE_AREA_UNITS[areaBase]?.factorToSqFt ?? 1;
+    const baseFactor =
+      activeAreaUnits.find((u) => u.id === areaBase)?.factorToSqFt ??
+      BASE_AREA_UNITS[areaBase]?.factorToSqFt ??
+      1;
     const id = makeId('carea');
     onChange({
       ...prefs,
       customAreaUnits: [
         ...prefs.customAreaUnits,
-        { id, name: n, factorToBase: v * baseFactor, baseUnitLabel: `${v} ${areaBase}`, createdAt: new Date().toISOString() },
+        {
+          id,
+          name: n,
+          factorToBase: v * baseFactor,
+          baseUnitLabel: `${v} ${areaBase}`,
+          createdAt: new Date().toISOString(),
+        },
       ],
       selectedAreaUnitIds: [...prefs.selectedAreaUnitIds, id],
     });
@@ -106,7 +110,7 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
     <AppDialog
       open={open}
       onClose={onClose}
-      title="Select Location & Units"
+      title="Bihar Standard & Units"
       wide
       footer={
         <button type="button" className="btn btn-primary" onClick={onClose}>
@@ -117,18 +121,34 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
       <div className="stack" style={{ gap: 16 }}>
         <div className="grid-2">
           <div className="field">
-            <label htmlFor="pref-state">State / Region</label>
+            <label htmlFor="pref-bihar-std">Bihar District / Laggi Standard</label>
             <select
-              id="pref-state"
+              id="pref-bihar-std"
               className="select"
-              value={prefs.stateId}
-              onChange={(e) => handleStateChange(e.target.value)}
+              value={prefs.standardId}
+              onChange={(e) =>
+                onChange({
+                  ...prefs,
+                  standardId: e.target.value,
+                  customLaggiHath: null,
+                  customKatthaSqFt: null,
+                })
+              }
             >
-              {STATE_PRESETS.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.country})
-                </option>
-              ))}
+              <optgroup label="Popular District / Belt Standards">
+                {popularStandards.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label} — {s.regionHint}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Exact Laggi Formula Ladder — (hath × 1.5)² × 20">
+                {ladderStandards.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </div>
           <div className="field">
@@ -150,51 +170,99 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
 
         <div className="grid-2">
           <div className="field">
-            <label htmlFor="pref-unit-size">Unit Size / Laggi Standard</label>
-            <select
-              id="pref-unit-size"
-              className="select"
-              value={prefs.unitSizeId}
-              onChange={(e) => onChange({ ...prefs, unitSizeId: e.target.value, customLaggiHath: null })}
-            >
-              {preset.unitSizes.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.label}
-                </option>
-              ))}
-            </select>
+            <label htmlFor="pref-custom-laggi">
+              Custom Laggi in Hath ({EXACT_CONSTANTS.MIN_LAGGI_HATH}–{EXACT_CONSTANTS.MAX_LAGGI_HATH})
+            </label>
+            <input
+              id="pref-custom-laggi"
+              className="input mono"
+              type="number"
+              step="0.25"
+              min={EXACT_CONSTANTS.MIN_LAGGI_HATH}
+              max={EXACT_CONSTANTS.MAX_LAGGI_HATH}
+              placeholder={`e.g. 5.75 (active ${formatNumber(factors.laggiHath, 2)}H)`}
+              value={prefs.customLaggiHath ?? ''}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                const val = raw ? Number(raw) : null;
+                onChange({
+                  ...prefs,
+                  customLaggiHath: val !== null && Number.isFinite(val) ? val : null,
+                  customKatthaSqFt: null,
+                });
+              }}
+            />
           </div>
 
-          {(prefs.stateId === 'bihar' || prefs.stateId === 'jharkhand') && (
-            <div className="field">
-              <label htmlFor="pref-custom-laggi">
-                Custom Laggi in Hath (1–20; active: {effectiveLaggi} hath = {(effectiveLaggi * EXACT_CONSTANTS.FT_PER_HATH).toFixed(2)} ft)
-              </label>
-              <input
-                id="pref-custom-laggi"
-                className="input mono"
-                type="number"
-                step="0.25"
-                min="1"
-                max="20"
-                placeholder={`Default ${effectiveLaggi}`}
-                value={prefs.customLaggiHath ?? ''}
-                onChange={(e) => {
-                  const val = e.target.value.trim();
-                  onChange({ ...prefs, customLaggiHath: val ? Number(val) : null });
-                }}
-              />
-            </div>
-          )}
+          <div className="field">
+            <label htmlFor="pref-custom-kattha">
+              Custom Kattha in sq.ft ({EXACT_CONSTANTS.MIN_KATTHA_SQFT}–{EXACT_CONSTANTS.MAX_KATTHA_SQFT.toLocaleString('en-IN')})
+            </label>
+            <input
+              id="pref-custom-kattha"
+              className="input mono"
+              type="number"
+              step="1"
+              min={EXACT_CONSTANTS.MIN_KATTHA_SQFT}
+              max={EXACT_CONSTANTS.MAX_KATTHA_SQFT}
+              placeholder={`e.g. 1760 (active ${formatNumber(factors.kattha, 2)})`}
+              value={prefs.customKatthaSqFt ?? ''}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                const val = raw ? Number(raw) : null;
+                onChange({
+                  ...prefs,
+                  customKatthaSqFt: val !== null && Number.isFinite(val) ? val : null,
+                  customLaggiHath: null,
+                });
+              }}
+            />
+          </div>
         </div>
 
-        {preset.note && <div className="alert alert-info">{preset.note}</div>}
+        {/* Live Bihar Standard Breakdown Banner */}
+        <div
+          className="alert alert-info"
+          role="status"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+            gap: 10,
+            background: 'var(--bg-subtle)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>1 Bigha</span>
+            <strong className="mono">{formatNumber(factors.bigha, 2)} sq.ft</strong>
+          </div>
+          <div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>1 Kattha</span>
+            <strong className="mono">{formatNumber(factors.kattha, 2)} sq.ft</strong>
+          </div>
+          <div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>1 Kattha in Dismil</span>
+            <strong className="mono">{formatNumber(factors.kattha / EXACT_CONSTANTS.SQFT_PER_DECIMAL, 4)} Dismil</strong>
+          </div>
+          <div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block', fontWeight: 700 }}>1 Dhur ({formatNumber(factors.laggiFt, 2)} ft²)</span>
+            <strong className="mono">{formatNumber(factors.dhur, 2)} sq.ft</strong>
+          </div>
+        </div>
 
-        <div className="row-between" style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
+        <div
+          className="row-between"
+          style={{
+            padding: '12px 14px',
+            borderRadius: 10,
+            background: 'var(--bg-subtle)',
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
           <div>
             <strong style={{ fontSize: '0.9rem', display: 'block' }}>Split connected units (Display Mode)</strong>
             <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              Show chained result as {preset.splitChain.labels.join(' → ')} with exact carry-over rounding
+              Show chained result as Bigha → Kattha → Dhur → Dhurki with exact carry-over rounding
             </span>
           </div>
           <label className="row" style={{ cursor: 'pointer' }}>
@@ -268,14 +336,15 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
           <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
             <strong style={{ fontSize: '0.86rem', display: 'block', marginBottom: 8 }}>Create Custom Measuring Unit</strong>
             <div className="stack" style={{ gap: 8 }}>
-              <input className="input" placeholder="Unit Name (e.g. Bam)" value={lenName} onChange={(e) => setLenName(e.target.value)} />
+              <input className="input" aria-label="Custom measuring unit name" placeholder="Unit Name (e.g. Bam)" value={lenName} onChange={(e) => setLenName(e.target.value)} />
               <div className="grid-2" style={{ gap: 8 }}>
-                <input className="input mono" type="number" step="any" placeholder="Value" value={lenVal} onChange={(e) => setLenVal(e.target.value)} />
-                <select className="select" value={lenBase} onChange={(e) => setLenBase(e.target.value)}>
+                <input className="input mono" aria-label="Custom measuring unit value" type="number" step="any" placeholder="Value" value={lenVal} onChange={(e) => setLenVal(e.target.value)} />
+                <select className="select" aria-label="Custom measuring base unit" value={lenBase} onChange={(e) => setLenBase(e.target.value)}>
                   <option value="ft">ft</option>
                   <option value="m">m</option>
                   <option value="yard">yard</option>
                   <option value="inch">inch</option>
+                  <option value="hath">hath</option>
                 </select>
               </div>
               <button type="button" className="btn btn-sm" onClick={addCustomLength}>
@@ -287,10 +356,10 @@ export function UnitSettingsDialog({ open, onClose, prefs, onChange, notify }: P
           <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}>
             <strong style={{ fontSize: '0.86rem', display: 'block', marginBottom: 8 }}>Create Custom Area Unit</strong>
             <div className="stack" style={{ gap: 8 }}>
-              <input className="input" placeholder="Unit Name (e.g. Local Dhur)" value={areaName} onChange={(e) => setAreaName(e.target.value)} />
+              <input className="input" aria-label="Custom area unit name" placeholder="Unit Name (e.g. Local Dhur)" value={areaName} onChange={(e) => setAreaName(e.target.value)} />
               <div className="grid-2" style={{ gap: 8 }}>
-                <input className="input mono" type="number" step="any" placeholder="Value" value={areaVal} onChange={(e) => setAreaVal(e.target.value)} />
-                <select className="select" value={areaBase} onChange={(e) => setAreaBase(e.target.value)}>
+                <input className="input mono" aria-label="Custom area unit value" type="number" step="any" placeholder="Value" value={areaVal} onChange={(e) => setAreaVal(e.target.value)} />
+                <select className="select" aria-label="Custom area base unit" value={areaBase} onChange={(e) => setAreaBase(e.target.value)}>
                   <option value="sqft">Sq.ft</option>
                   <option value="sqm">Sq.Mtr</option>
                   <option value="sqyd">Sq.Yd</option>

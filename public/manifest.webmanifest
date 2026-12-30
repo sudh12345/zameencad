@@ -1,7 +1,7 @@
 {
-  "name": "ZameenCAD — Land Measurement & Report Studio",
+  "name": "ZameenCAD Bihar — Land Measurement & Report Studio",
   "short_name": "ZameenCAD",
-  "description": "Offline-first land area calculator, regional Indian unit converter, satellite plot measurer, Batwara division CAD, and A4 land report builder.",
+  "description": "Offline-first Bihar land area calculator with exact Laggi & Kattha presets, ArcGIS satellite plot measurer, Batwara division CAD, and A4 land report builder.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f6f5f0",
