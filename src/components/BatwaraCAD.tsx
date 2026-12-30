@@ -1,0 +1,641 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Download,
+  FileText,
+  Plus,
+  RotateCw,
+  Save,
+  Trash2,
+} from 'lucide-react';
+import { formatNumber, formatSplitBreakdown, getStatePreset } from '../data/units';
+import type {
+  BatwaraShareInput,
+  Point2D,
+  ReportEmbeddedMap,
+  SavedBatwaraProject,
+  SavedMapPlot,
+  UnitPreferences,
+} from '../types';
+import {
+  isPolygonSelfIntersecting,
+  normalizeSvgVertices,
+  polygonArea2D,
+  polygonCentroid2D,
+  splitPolygonByShares,
+} from '../utils/geometry';
+import { downloadTextFile, escapeXml, makeId } from '../utils/storage';
+
+const SHARE_COLORS = ['#145c43', '#d96b27', '#2563eb', '#0d9488', '#b45309', '#6b7280', '#be185d', '#4f46e5'];
+
+const PRESET_PLOTS: Array<{ id: string; label: string; pts: Point2D[] }> = [
+  {
+    id: 'rect',
+    label: 'Patna 2 Kattha Rect (82.5 × 33 ft)',
+    pts: [
+      { x: 0, y: 0 },
+      { x: 82.5, y: 0 },
+      { x: 82.5, y: 33 },
+      { x: 0, y: 33 },
+    ],
+  },
+  {
+    id: 'skew',
+    label: 'Skewed Roadside Field',
+    pts: [
+      { x: 0, y: 14 },
+      { x: 148, y: 0 },
+      { x: 162, y: 92 },
+      { x: 10, y: 102 },
+    ],
+  },
+  {
+    id: 'pentagon',
+    label: '5-Corner Village Plot',
+    pts: [
+      { x: 18, y: 0 },
+      { x: 120, y: 6 },
+      { x: 146, y: 58 },
+      { x: 96, y: 108 },
+      { x: 0, y: 80 },
+    ],
+  },
+];
+
+interface Props {
+  prefs: UnitPreferences;
+  savedPlots: SavedMapPlot[];
+  incomingPlot: SavedMapPlot | null;
+  onClearIncoming: () => void;
+  onSaveProject: (proj: SavedBatwaraProject) => void;
+  onAddMapToReport: (mapItem: ReportEmbeddedMap) => void;
+  onLogHistory: (title: string, summary: string, result: string, areaSqFt?: number) => void;
+  notify: (msg: string) => void;
+}
+
+export function BatwaraCAD({
+  prefs,
+  savedPlots,
+  incomingPlot,
+  onClearIncoming,
+  onSaveProject,
+  onAddMapToReport,
+  onLogHistory,
+  notify,
+}: Props) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [projectName, setProjectName] = useState('Family Plot Batwara');
+  const [polygon, setPolygon] = useState<Point2D[]>(PRESET_PLOTS[1].pts);
+  const [angleDeg, setAngleDeg] = useState<number>(0);
+  const [mode, setMode] = useState<'equal' | 'ratio' | 'percent'>('equal');
+  const [roadWidthFt, setRoadWidthFt] = useState<number>(0);
+  const [snapFt, setSnapFt] = useState<number>(1);
+  const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [shares, setShares] = useState<BatwaraShareInput[]>([
+    { id: makeId('sh'), label: 'Share A', value: 1, color: SHARE_COLORS[0] },
+    { id: makeId('sh'), label: 'Share B', value: 1, color: SHARE_COLORS[1] },
+    { id: makeId('sh'), label: 'Share C', value: 1, color: SHARE_COLORS[2] },
+  ]);
+
+  useEffect(() => {
+    if (incomingPlot && incomingPlot.localPoints && incomingPlot.localPoints.length >= 3) {
+      setPolygon(incomingPlot.localPoints);
+      setProjectName(`${incomingPlot.name} — Batwara`);
+      onClearIncoming();
+      notify(`Loaded "${incomingPlot.name}" into Batwara CAD.`);
+    }
+  }, [incomingPlot, onClearIncoming, notify]);
+
+  const preset = getStatePreset(prefs.stateId);
+  const selfIntersecting = useMemo(() => isPolygonSelfIntersecting(polygon), [polygon]);
+  const rawTotalSqFt = useMemo(() => (selfIntersecting ? 0 : polygonArea2D(polygon)), [polygon, selfIntersecting]);
+
+  const effectiveWeights = useMemo(
+    () => shares.map((s) => (mode === 'equal' ? 1 : Math.max(0.01, Number(s.value) || 0.01))),
+    [shares, mode]
+  );
+
+  const percentSum = useMemo(
+    () => shares.reduce((acc, s) => acc + (Number(s.value) || 0), 0),
+    [shares]
+  );
+
+  const partition = useMemo(
+    () => (selfIntersecting ? null : splitPolygonByShares(polygon, effectiveWeights, angleDeg, roadWidthFt)),
+    [polygon, effectiveWeights, angleDeg, roadWidthFt, selfIntersecting]
+  );
+
+  const SVG_W = 680;
+  const SVG_H = 440;
+  const { transform, scale } = useMemo(() => normalizeSvgVertices(polygon, SVG_W, SVG_H, 52), [polygon]);
+
+  const svgPointToWorld = (clientX: number, clientY: number): Point2D | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    const sx = ((clientX - rect.left) / rect.width) * SVG_W;
+    const sy = ((clientY - rect.top) / rect.height) * SVG_H;
+    const minX = Math.min(...polygon.map((p) => p.x));
+    const maxX = Math.max(...polygon.map((p) => p.x));
+    const minY = Math.min(...polygon.map((p) => p.y));
+    const maxY = Math.max(...polygon.map((p) => p.y));
+    const w = Math.max(1e-3, maxX - minX);
+    const h = Math.max(1e-3, maxY - minY);
+    const offX = (SVG_W - w * scale) / 2;
+    const offY = (SVG_H - h * scale) / 2;
+    let wx = minX + (sx - offX) / scale;
+    let wy = minY + (sy - offY) / scale;
+    if (snapFt > 0) {
+      wx = Math.round(wx / snapFt) * snapFt;
+      wy = Math.round(wy / snapFt) * snapFt;
+    }
+    return { x: wx, y: wy };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (draggingIdx === null) return;
+    const wp = svgPointToWorld(e.clientX, e.clientY);
+    if (!wp) return;
+    setPolygon((prev) => prev.map((p, i) => (i === draggingIdx ? wp : p)));
+  };
+
+  const buildSnapshotSvg = (): string => {
+    const outer = polygon
+      .map((p) => {
+        const q = transform(p);
+        return `${q.x.toFixed(1)},${q.y.toFixed(1)}`;
+      })
+      .join(' ');
+    const shareEls =
+      partition?.polygons
+        .map((poly, idx) => {
+          const pts = poly
+            .map((p) => {
+              const q = transform(p);
+              return `${q.x.toFixed(1)},${q.y.toFixed(1)}`;
+            })
+            .join(' ');
+          const c = transform(polygonCentroid2D(poly));
+          const sh = shares[idx];
+          const area = partition.areasSqFt[idx] ?? 0;
+          return `<polygon points="${pts}" fill="${escapeXml(sh?.color ?? '#145c43')}" fill-opacity="0.28" stroke="${escapeXml(sh?.color ?? '#145c43')}" stroke-width="2" />
+<text x="${c.x.toFixed(1)}" y="${c.y.toFixed(1)}" text-anchor="middle" font-size="13" font-weight="700" fill="#10291f">${escapeXml(sh?.label ?? `S${idx + 1}`)}</text>
+<text x="${c.x.toFixed(1)}" y="${(c.y + 15).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="#1f3b30">${escapeXml(formatNumber(area, 1))} sq.ft</text>`;
+        })
+        .join('\n') ?? '';
+    const roadEl = partition?.roadPolygon
+      ? `<polygon points="${partition.roadPolygon
+          .map((p) => {
+            const q = transform(p);
+            return `${q.x.toFixed(1)},${q.y.toFixed(1)}`;
+          })
+          .join(' ')}" fill="#94a3b8" fill-opacity="0.45" stroke="#475569" stroke-dasharray="6 4" stroke-width="1.5" />`
+      : '';
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${SVG_W} ${SVG_H}" style="background:#fbfcf9">
+${roadEl}
+${shareEls}
+<polygon points="${outer}" fill="none" stroke="#0f3d2e" stroke-width="2.5" />
+</svg>`;
+  };
+
+  const handleSave = () => {
+    if (!partition || selfIntersecting) return;
+    const proj: SavedBatwaraProject = {
+      id: makeId('bat'),
+      name: projectName.trim() || 'Batwara Partition',
+      createdAt: new Date().toISOString(),
+      polygon,
+      angleDeg,
+      mode,
+      roadWidthFt,
+      shares,
+      totalAreaSqFt: rawTotalSqFt,
+      computedAreasSqFt: partition.areasSqFt,
+      snapshotSvg: buildSnapshotSvg(),
+    };
+    onSaveProject(proj);
+    onLogHistory(
+      'Batwara CAD',
+      `${shares.length} shares @ ${angleDeg}° (${proj.name})`,
+      formatSplitBreakdown(rawTotalSqFt, prefs),
+      rawTotalSqFt
+    );
+    notify(`Saved Batwara project "${proj.name}".`);
+  };
+
+  const handleSendToReport = () => {
+    if (!partition) return;
+    onAddMapToReport({
+      id: makeId('rmap'),
+      title: `${projectName} (${angleDeg}° cut)`,
+      svgMarkup: buildSnapshotSvg(),
+      strokeWidthMm: 0.4,
+      labelScale: 1,
+      fillColor: '#145c43',
+      fillOpacity: 0.25,
+      hatchAngle: 45,
+      widthPct: 100,
+    });
+    notify('Added Batwara CAD drawing to Land Report.');
+  };
+
+  const exportSvg = () => {
+    downloadTextFile(`${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.svg`, buildSnapshotSvg(), 'image/svg+xml');
+    notify('Exported Batwara SVG.');
+  };
+
+  const exportPng = () => {
+    const svg = buildSnapshotSvg();
+    const img = new Image();
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = SVG_W * 2;
+      canvas.height = SVG_H * 2;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#fbfcf9';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((pngBlob) => {
+          if (pngBlob) {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(pngBlob);
+            a.download = `${projectName.replaceAll(/\s+/g, '_') || 'batwara'}.png`;
+            a.click();
+          }
+        });
+      }
+      URL.revokeObjectURL(url);
+      notify('Exported Batwara PNG.');
+    };
+    img.src = url;
+  };
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1>Batwara CAD — Land Division</h1>
+          <p>Drag corner vertices to reshape the parcel, adjust cut angle, and split shares with exact area equalization.</p>
+        </div>
+        <div className="row">
+          <button type="button" className="btn btn-sm" onClick={exportSvg}>
+            <Download size={14} aria-hidden="true" /> SVG
+          </button>
+          <button type="button" className="btn btn-sm" onClick={exportPng}>
+            <Download size={14} aria-hidden="true" /> PNG
+          </button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={handleSave} disabled={selfIntersecting}>
+            <Save size={14} aria-hidden="true" /> Save Project
+          </button>
+          <button type="button" className="btn btn-terra btn-sm" onClick={handleSendToReport} disabled={selfIntersecting}>
+            <FileText size={14} aria-hidden="true" /> Add to Report
+          </button>
+        </div>
+      </div>
+
+      <div className="cad-layout">
+        <div className="stack">
+          <div className="cad-canvas-card">
+            <div className="cad-canvas-toolbar" role="toolbar" aria-label="CAD plot loader and snap controls">
+              <div className="row" style={{ gap: 6 }}>
+                <select
+                  aria-label="Load preset or saved plot"
+                  className="select"
+                  style={{ width: 'auto', minBlockSize: 32, padding: '4px 8px', fontSize: '0.82rem' }}
+                  defaultValue=""
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (!v) return;
+                    const presetMatch = PRESET_PLOTS.find((p) => p.id === v);
+                    if (presetMatch) {
+                      setPolygon(presetMatch.pts.map((pt) => ({ ...pt })));
+                      setProjectName(`${presetMatch.label} — Batwara`);
+                    } else {
+                      const saved = savedPlots.find((p) => p.id === v);
+                      if (saved?.localPoints && saved.localPoints.length >= 3) {
+                        setPolygon(saved.localPoints.map((pt) => ({ ...pt })));
+                        setProjectName(`${saved.name} — Batwara`);
+                      }
+                    }
+                    e.target.value = '';
+                  }}
+                >
+                  <option value="">Load Plot / Cart…</option>
+                  <optgroup label="Demo Presets">
+                    {PRESET_PLOTS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                  </optgroup>
+                  {savedPlots.filter((p) => (p.localPoints?.length ?? 0) >= 3).length > 0 && (
+                    <optgroup label="Saved Map Cart">
+                      {savedPlots
+                        .filter((p) => (p.localPoints?.length ?? 0) >= 3)
+                        .map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </optgroup>
+                  )}
+                </select>
+                <label className="row" style={{ fontSize: '0.8rem', fontWeight: 600, gap: 4 }}>
+                  Snap:
+                  <select className="select" style={{ width: 'auto', minBlockSize: 30, padding: '2px 6px', fontSize: '0.78rem' }} value={snapFt} onChange={(e) => setSnapFt(Number(e.target.value))}>
+                    <option value={0}>Off</option>
+                    <option value={0.5}>0.5 ft</option>
+                    <option value={1}>1 ft</option>
+                    <option value={5}>5 ft</option>
+                  </select>
+                </label>
+              </div>
+              <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', fontWeight: 700 }}>
+                Total: {formatNumber(rawTotalSqFt, 2)} Sq.ft · {formatSplitBreakdown(rawTotalSqFt, prefs)}
+              </div>
+            </div>
+
+            <svg
+              ref={svgRef}
+              className="cad-svg"
+              viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+              onPointerMove={handlePointerMove}
+              onPointerUp={() => setDraggingIdx(null)}
+              onPointerLeave={() => setDraggingIdx(null)}
+              role="img"
+              aria-label="Interactive Batwara CAD polygon divider canvas"
+            >
+              <defs>
+                <pattern id="cad-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+                  <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(20,92,67,0.08)" strokeWidth="1" />
+                </pattern>
+              </defs>
+              <rect width={SVG_W} height={SVG_H} fill="url(#cad-grid)" />
+
+              {partition?.roadPolygon && partition.roadPolygon.length >= 3 && (
+                <>
+                  <polygon
+                    points={partition.roadPolygon.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ')}
+                    fill="#94a3b8"
+                    fillOpacity="0.4"
+                    stroke="#475569"
+                    strokeDasharray="6 4"
+                    strokeWidth="1.5"
+                  />
+                  {(() => {
+                    const c = transform(polygonCentroid2D(partition.roadPolygon));
+                    return (
+                      <text x={c.x} y={c.y} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#334155">
+                        Passage ({roadWidthFt} ft)
+                      </text>
+                    );
+                  })()}
+                </>
+              )}
+
+              {partition?.polygons.map((poly, idx) => {
+                if (poly.length < 3) return null;
+                const ptsStr = poly.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ');
+                const sh = shares[idx];
+                const c = transform(polygonCentroid2D(poly));
+                const area = partition.areasSqFt[idx] ?? 0;
+                return (
+                  <g key={sh?.id ?? idx}>
+                    <polygon
+                      points={ptsStr}
+                      fill={sh?.color ?? '#145c43'}
+                      fillOpacity="0.24"
+                      stroke={sh?.color ?? '#145c43'}
+                      strokeWidth="2"
+                      strokeLinejoin="round"
+                    />
+                    <text x={c.x} y={c.y - 4} textAnchor="middle" fontSize="13" fontWeight="800" fill="#10291f">
+                      {sh?.label}
+                    </text>
+                    <text x={c.x} y={c.y + 12} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#1f3b30">
+                      {formatNumber(area, 1)} sq.ft
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Outer boundary + draggable corners */}
+              <polygon
+                points={polygon.map((p) => { const q = transform(p); return `${q.x},${q.y}`; }).join(' ')}
+                fill="none"
+                stroke={selfIntersecting ? '#d13426' : '#0f3d2e'}
+                strokeWidth="2.4"
+              />
+              {polygon.map((p, idx) => {
+                const q = transform(p);
+                const next = polygon[(idx + 1) % polygon.length];
+                const qNext = transform(next);
+                const edgeFt = Math.hypot(next.x - p.x, next.y - p.y);
+                return (
+                  <g key={idx}>
+                    <text
+                      x={(q.x + qNext.x) / 2}
+                      y={(q.y + qNext.y) / 2 - 7}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontWeight="700"
+                      fill="#163b2d"
+                    >
+                      {formatNumber(edgeFt, 1)} ft
+                    </text>
+                    <circle
+                      cx={q.x}
+                      cy={q.y}
+                      r={9}
+                      fill="#d96b27"
+                      stroke="#fff"
+                      strokeWidth="2.5"
+                      style={{ cursor: 'grab' }}
+                      onPointerDown={(e) => {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        setDraggingIdx(idx);
+                      }}
+                    />
+                    <text x={q.x} y={q.y + 3.5} textAnchor="middle" fontSize="9" fontWeight="700" fill="#fff" style={{ pointerEvents: 'none' }}>
+                      {idx + 1}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+
+          {selfIntersecting && (
+            <div className="alert alert-error">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>Polygon edges cross each other. Drag vertices back into a clean loop.</span>
+            </div>
+          )}
+
+          {mode === 'percent' && Math.abs(percentSum - 100) > 0.01 && (
+            <div className="alert alert-warn">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>Percentages sum to {formatNumber(percentSum, 2)}% (not 100%). Strips are normalized proportionally.</span>
+            </div>
+          )}
+
+          <div className="table-wrapper" role="region" tabIndex={0} aria-label="Batwara share breakdown">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Shareholder</th>
+                  <th>Weight</th>
+                  <th>Sq.ft</th>
+                  <th>Dismil</th>
+                  <th>Split ({preset.name})</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shares.map((sh, idx) => {
+                  const area = partition?.areasSqFt[idx] ?? 0;
+                  const pct = rawTotalSqFt > 0 && partition ? (area / Math.max(1e-6, rawTotalSqFt - partition.roadAreaSqFt)) * 100 : 0;
+                  return (
+                    <tr key={sh.id}>
+                      <th>
+                        <span className="row" style={{ gap: 6 }}>
+                          <span style={{ width: 12, height: 12, borderRadius: 3, background: sh.color, display: 'inline-block' }} />
+                          {sh.label}
+                        </span>
+                      </th>
+                      <td className="mono">{formatNumber(pct, 1)}%</td>
+                      <td className="mono">{formatNumber(area, 2)}</td>
+                      <td className="mono">{formatNumber(area / 435.6, 4)}</td>
+                      <td style={{ fontSize: '0.82rem', fontWeight: 600 }}>{formatSplitBreakdown(area, prefs)}</td>
+                    </tr>
+                  );
+                })}
+                {partition && partition.roadAreaSqFt > 0 && (
+                  <tr>
+                    <th>Passage / Road</th>
+                    <td className="mono">{formatNumber((partition.roadAreaSqFt / rawTotalSqFt) * 100, 1)}%</td>
+                    <td className="mono">{formatNumber(partition.roadAreaSqFt, 2)}</td>
+                    <td className="mono">{formatNumber(partition.roadAreaSqFt / 435.6, 4)}</td>
+                    <td style={{ fontSize: '0.82rem' }}>{formatSplitBreakdown(partition.roadAreaSqFt, prefs)}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside className="card stack">
+          <div className="field">
+            <label htmlFor="bat-name">Project Name</label>
+            <input id="bat-name" className="input" value={projectName} onChange={(e) => setProjectName(e.target.value)} />
+          </div>
+
+          <div className="field">
+            <label htmlFor="bat-angle" className="row-between">
+              <span>Cut Angle</span>
+              <span className="mono" style={{ color: 'var(--brand-primary)' }}>{angleDeg}°</span>
+            </label>
+            <input
+              id="bat-angle"
+              type="range"
+              min="0"
+              max="180"
+              value={angleDeg}
+              onChange={(e) => setAngleDeg(Number(e.target.value))}
+              style={{ accentColor: 'var(--brand-primary)' }}
+            />
+            <div className="row" style={{ gap: 6 }}>
+              {[0, 45, 90, 135].map((a) => (
+                <button key={a} type="button" className="btn btn-sm" onClick={() => setAngleDeg(a)}>
+                  <RotateCw size={11} aria-hidden="true" /> {a}°
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="bat-road">Optional Road / Passage Strip (ft)</label>
+            <input
+              id="bat-road"
+              className="input mono"
+              type="number"
+              min="0"
+              max="40"
+              step="1"
+              value={roadWidthFt}
+              onChange={(e) => setRoadWidthFt(Math.max(0, Number(e.target.value) || 0))}
+            />
+          </div>
+
+          <div>
+            <span className="field-label" style={{ display: 'block', marginBottom: 6 }}>Division Mode</span>
+            <div className="segmented" role="group" aria-label="Division mode">
+              {(['equal', 'ratio', 'percent'] as const).map((m) => (
+                <button key={m} type="button" className="seg-btn" aria-pressed={mode === m} onClick={() => setMode(m)}>
+                  {m === 'equal' ? 'Equal' : m === 'ratio' ? 'Ratio' : '%'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="stack" style={{ gap: 8 }}>
+            <div className="row-between">
+              <span className="field-label">Shareholders ({shares.length})</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  setShares((prev) => [
+                    ...prev,
+                    {
+                      id: makeId('sh'),
+                      label: `Share ${String.fromCharCode(65 + (prev.length % 26))}`,
+                      value: mode === 'percent' ? 10 : 1,
+                      color: SHARE_COLORS[prev.length % SHARE_COLORS.length],
+                    },
+                  ])
+                }
+              >
+                <Plus size={13} aria-hidden="true" /> Add
+              </button>
+            </div>
+            {shares.map((sh) => (
+              <div key={sh.id} className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                <input
+                  type="color"
+                  aria-label={`${sh.label} color`}
+                  value={sh.color}
+                  onChange={(e) => setShares((p) => p.map((x) => (x.id === sh.id ? { ...x, color: e.target.value } : x)))}
+                  style={{ width: 32, height: 32, padding: 0, border: 0, background: 'transparent', cursor: 'pointer', flexShrink: 0 }}
+                />
+                <input
+                  className="input"
+                  style={{ minBlockSize: 34, padding: '4px 8px', fontSize: '0.84rem' }}
+                  value={sh.label}
+                  onChange={(e) => setShares((p) => p.map((x) => (x.id === sh.id ? { ...x, label: e.target.value } : x)))}
+                />
+                {mode !== 'equal' && (
+                  <input
+                    className="input mono"
+                    type="number"
+                    min="0.1"
+                    step="any"
+                    style={{ width: 68, minBlockSize: 34, padding: '4px 6px', fontSize: '0.84rem' }}
+                    value={sh.value}
+                    onChange={(e) =>
+                      setShares((p) => p.map((x) => (x.id === sh.id ? { ...x, value: Number(e.target.value) || 0 } : x)))
+                    }
+                  />
+                )}
+                {shares.length > 2 && (
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-sm"
+                    aria-label={`Remove ${sh.label}`}
+                    onClick={() => setShares((p) => p.filter((x) => x.id !== sh.id))}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

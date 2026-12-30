@@ -1,0 +1,44 @@
+:root {
+  /* Survey Emerald & Cartographic Paper Palette */
+  --bg-canvas: hsl(48 24% 96%);
+  --bg-surface: #ffffff;
+  --bg-subtle: hsl(154 22% 95%);
+  --bg-tint: hsl(154 44% 92%);
+  --bg-hover: hsl(154 26% 90%);
+
+  --brand-primary: hsl(159 64% 22%);
+  --brand-primary-hover: hsl(159 68% 17%);
+  --brand-primary-soft: hsl(156 42% 90%);
+  --brand-on-primary: #ffffff;
+
+  --accent-terra: hsl(24 72% 48%);
+  --accent-terra-soft: hsl(24 85% 94%);
+  --accent-amber: hsl(38 92% 42%);
+  --accent-amber-soft: hsl(42 92% 93%);
+  --danger: hsl(4 72% 44%);
+  --danger-soft: hsl(4 80% 95%);
+
+  --text-primary: hsl(160 22% 14%);
+  --text-secondary: hsl(160 12% 36%);
+  --text-muted: hsl(160 9% 49%);
+
+  --border-subtle: hsl(154 14% 86%);
+  --border-strong: hsl(156 18% 72%);
+  --focus-ring: hsl(24 84% 48%);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  --shadow-sm: 0 1px 2px rgba(15, 42, 32, 0.05), 0 1px 3px rgba(15, 42, 32, 0.06);
+  --shadow-md: 0 6px 20px rgba(15, 42, 32, 0.08), 0 2px 6px rgba(15, 42, 32, 0.05);
+  --shadow-lg: 0 18px 42px rgba(15, 42, 32, 0.16);
+
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-devanagari: 'Noto Sans Devanagari', 'Plus Jakarta Sans', sans-serif;
+
+  --header-h: 62px;
+  --bottom-nav-h: 66px;
+}

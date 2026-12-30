@@ -1,0 +1,459 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  Calculator,
+  FileText,
+  FolderKanban,
+  GitBranch,
+  Home,
+  Languages,
+  Map as MapIcon,
+  MapPin,
+  Triangle,
+} from 'lucide-react';
+import { BatwaraCAD } from './components/BatwaraCAD';
+import { BrandLogo } from './components/BrandMark';
+import { FloatingCalculator } from './components/FloatingCalculator';
+import { GeometryCalculator } from './components/GeometryCalculator';
+import { HomeView } from './components/HomeView';
+import { LandReportEditor } from './components/LandReportEditor';
+import { RecordsView } from './components/RecordsView';
+import { SatelliteMap } from './components/SatelliteMap';
+import { UnitConverter } from './components/UnitConverter';
+import { UnitSettingsDialog } from './components/UnitSettingsDialog';
+import { tr } from './data/i18n';
+import type { Lang } from './data/i18n';
+import { formatSplitBreakdown, getStatePreset } from './data/units';
+import type {
+  AppBackupPayload,
+  AppRoute,
+  GeometryToolId,
+  HistoryRecord,
+  RecordsTabId,
+  ReportDocument,
+  ReportEmbeddedMap,
+  SavedBatwaraProject,
+  SavedMapPlot,
+  UnitPreferences,
+} from './types';
+import { normalizeSvgVertices } from './utils/geometry';
+import {
+  createSamplePlots,
+  escapeXml,
+  loadBatwaraProjects,
+  loadHistory,
+  loadPlots,
+  loadPreferences,
+  loadReports,
+  makeId,
+  saveBatwaraProjects,
+  saveHistory,
+  savePlots,
+  savePreferences,
+  saveReports,
+} from './utils/storage';
+
+function createInitialReport(): ReportDocument {
+  return {
+    id: makeId('rpt'),
+    title: 'Land Measurement Report',
+    updatedAt: new Date().toISOString(),
+    orientation: 'portrait',
+    pageStyle: 'bordered',
+    fontFamily: 'sans',
+    fontSizePt: 13,
+    mouza: 'Sample Mauza',
+    thanaAnchal: '',
+    district: 'Patna',
+    khataNo: '142',
+    plotNo: '3118',
+    areaSummary: '',
+    north: 'Village Road',
+    south: 'Plot No 3119',
+    east: 'Canal Bank',
+    west: 'Plot No 3117',
+    notes: 'Field measurements verified using tape and diagonal check. Provisional estimate only.',
+    entries: [
+      { id: makeId('row'), khata: '142', khesra: '3118', rakba: '2 Kattha (6.25 Dismil)', color: '#145c43', owner: 'Part A' },
+      { id: makeId('row'), khata: '142', khesra: '3119', rakba: '1 Kattha 10 Dhur', color: '#d96b27', owner: 'Part B' },
+    ],
+    maps: [],
+    sellerName: '',
+    buyerName: '',
+    surveyorName: '',
+    surveyorMobile: '',
+    reportDate: new Date().toLocaleDateString('en-IN'),
+    signatures: {},
+  };
+}
+
+export default function App() {
+  const [route, setRoute] = useState<AppRoute>('home');
+  const [lang, setLang] = useState<Lang>('en');
+  const [geomTool, setGeomTool] = useState<GeometryToolId>('heron');
+  const [recordsTab, setRecordsTab] = useState<RecordsTabId>('cart');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [toast, setToast] = useState<string>('');
+
+  const [prefs, setPrefs] = useState<UnitPreferences>(() => loadPreferences());
+  const [plots, setPlots] = useState<SavedMapPlot[]>(() => {
+    const existing = loadPlots();
+    return existing.length > 0 ? existing : createSamplePlots();
+  });
+  const [batwaraProjects, setBatwaraProjects] = useState<SavedBatwaraProject[]>(() => loadBatwaraProjects());
+  const [reports, setReports] = useState<ReportDocument[]>(() => loadReports());
+  const [activeReport, setActiveReport] = useState<ReportDocument>(() => createInitialReport());
+  const [history, setHistory] = useState<HistoryRecord[]>(() => loadHistory());
+  const [incomingBatwaraPlot, setIncomingBatwaraPlot] = useState<SavedMapPlot | null>(null);
+
+  useEffect(() => savePreferences(prefs), [prefs]);
+  useEffect(() => savePlots(plots), [plots]);
+  useEffect(() => saveBatwaraProjects(batwaraProjects), [batwaraProjects]);
+  useEffect(() => saveReports(reports), [reports]);
+  useEffect(() => saveHistory(history), [history]);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const logHistory = useCallback(
+    (category: HistoryRecord['category'], title: string, inputsSummary: string, primaryResult: string, areaSqFt?: number) => {
+      const rec: HistoryRecord = {
+        id: makeId('hist'),
+        createdAt: new Date().toISOString(),
+        category,
+        title,
+        inputsSummary,
+        primaryResult,
+        areaSqFt,
+        stateId: prefs.stateId,
+      };
+      setHistory((prev) => [rec, ...prev.slice(0, 119)]);
+    },
+    [prefs.stateId]
+  );
+
+  const handleSavePlot = (plot: SavedMapPlot) => {
+    setPlots((prev) => [plot, ...prev]);
+  };
+
+  const handleOpenInBatwara = (plot: SavedMapPlot) => {
+    setIncomingBatwaraPlot(plot);
+    setRoute('batwara');
+  };
+
+  const handleAddMapToReport = (mapItem: ReportEmbeddedMap) => {
+    setActiveReport((prev) => ({
+      ...prev,
+      maps: [...prev.maps, mapItem],
+      updatedAt: new Date().toISOString(),
+    }));
+    setRoute('report');
+  };
+
+  const handleAddPlotToReport = (plot: SavedMapPlot) => {
+    const pts = plot.localPoints && plot.localPoints.length >= 3
+      ? plot.localPoints
+      : [{ x: 0, y: 0 }, { x: 80, y: 0 }, { x: 80, y: 40 }, { x: 0, y: 40 }];
+    const W = 420;
+    const H = 260;
+    const { transform } = normalizeSvgVertices(pts, W, H, 28);
+    const poly = pts.map((p) => { const q = transform(p); return `${q.x.toFixed(1)},${q.y.toFixed(1)}`; }).join(' ');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" style="background:#f8fbf9">
+<polygon points="${poly}" fill="${escapeXml(plot.color || '#145c43')}" fill-opacity="0.22" stroke="${escapeXml(plot.color || '#145c43')}" stroke-width="2.4" stroke-linejoin="round" />
+<text x="${W / 2}" y="${H - 10}" text-anchor="middle" font-size="11" font-weight="700" fill="#163b2d">${escapeXml(plot.name)}</text>
+</svg>`;
+    setActiveReport((prev) => ({
+      ...prev,
+      entries: [
+        ...prev.entries,
+        {
+          id: makeId('row'),
+          khata: plot.khataNo || prev.khataNo,
+          khesra: plot.khesraNo || plot.name,
+          rakba: formatSplitBreakdown(plot.areaSqFt, prefs),
+          color: plot.color || '#145c43',
+          owner: '',
+        },
+      ],
+      maps: [
+        ...prev.maps,
+        {
+          id: makeId('rmap'),
+          title: plot.name,
+          svgMarkup: svg,
+          strokeWidthMm: 0.5,
+          labelScale: 1,
+          fillColor: plot.color || '#145c43',
+          fillOpacity: 0.22,
+          hatchAngle: 45,
+          widthPct: 100,
+        },
+      ],
+      updatedAt: new Date().toISOString(),
+    }));
+    setRoute('report');
+    notify(`Added "${plot.name}" to Land Report.`);
+  };
+
+  const handleSaveReport = (doc: ReportDocument) => {
+    setReports((prev) => {
+      const idx = prev.findIndex((r) => r.id === doc.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = doc;
+        return next;
+      }
+      return [doc, ...prev];
+    });
+  };
+
+  const handleRestoreBackup = (payload: AppBackupPayload) => {
+    if (payload.preferences) setPrefs(payload.preferences);
+    if (Array.isArray(payload.plots)) setPlots(payload.plots);
+    if (Array.isArray(payload.batwaraProjects)) setBatwaraProjects(payload.batwaraProjects);
+    if (Array.isArray(payload.reports)) setReports(payload.reports);
+    if (Array.isArray(payload.history)) setHistory(payload.history);
+  };
+
+  const preset = getStatePreset(prefs.stateId);
+
+  const navItems: Array<{ id: AppRoute; label: string; icon: typeof Home }> = [
+    { id: 'home', label: tr(lang, 'navHome'), icon: Home },
+    { id: 'geometry', label: tr(lang, 'navGeometry'), icon: Triangle },
+    { id: 'converter', label: tr(lang, 'navConverter'), icon: ArrowLeftRight },
+    { id: 'map', label: tr(lang, 'navMap'), icon: MapIcon },
+    { id: 'batwara', label: tr(lang, 'navBatwara'), icon: GitBranch },
+    { id: 'report', label: tr(lang, 'navReport'), icon: FileText },
+    { id: 'records', label: tr(lang, 'navRecords'), icon: FolderKanban },
+  ];
+
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <button type="button" className="brand-btn" onClick={() => setRoute('home')}>
+          <BrandLogo size={34} />
+          <span>
+            <span className="brand-title">{tr(lang, 'appName')}</span>
+            <span className="brand-sub">{tr(lang, 'appSubtitle')}</span>
+          </span>
+        </button>
+
+        <nav className="desktop-nav" aria-label="Primary navigation">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className="nav-item"
+                aria-current={route === item.id ? 'page' : undefined}
+                onClick={() => setRoute(item.id)}
+              >
+                <Icon size={15} aria-hidden="true" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="header-actions">
+          <button
+            type="button"
+            className="header-chip"
+            onClick={() => setCalcOpen(true)}
+            aria-label="Open Land Calculator"
+            title="Open Land Calculator"
+          >
+            <Calculator size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="header-chip"
+            onClick={() => setLang((l) => (l === 'en' ? 'hi' : 'en'))}
+            aria-label="Toggle English or Hindi language"
+          >
+            <Languages size={14} aria-hidden="true" />
+            {lang === 'en' ? 'हिन्दी' : 'EN'}
+          </button>
+          <button
+            type="button"
+            className="header-chip"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open location and unit settings"
+          >
+            <MapPin size={14} aria-hidden="true" />
+            {preset.name}
+          </button>
+        </div>
+      </header>
+
+      <div className="estimate-bar" role="note">
+        <AlertCircle size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
+        <span>{tr(lang, 'estimateBanner')}</span>
+      </div>
+
+      <main className={`app-main${route === 'map' || route === 'report' || route === 'batwara' ? ' full-bleed' : ''}`}>
+        {route === 'home' && (
+          <HomeView
+            lang={lang}
+            prefs={prefs}
+            plots={plots}
+            historyCount={history.length}
+            batwaraCount={batwaraProjects.length}
+            reportCount={reports.length}
+            onNavigate={setRoute}
+            onOpenGeometry={(tool) => {
+              setGeomTool(tool);
+              setRoute('geometry');
+            }}
+            onOpenRecords={(tab) => {
+              setRecordsTab(tab);
+              setRoute('records');
+            }}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenCalc={() => setCalcOpen(true)}
+          />
+        )}
+
+        {route === 'geometry' && (
+          <GeometryCalculator
+            activeTool={geomTool}
+            onSelectTool={setGeomTool}
+            prefs={prefs}
+            onSavePlot={handleSavePlot}
+            onOpenInBatwara={handleOpenInBatwara}
+            onLogHistory={(title, summary, res, area) => logHistory('geometry', title, summary, res, area)}
+            notify={notify}
+          />
+        )}
+
+        {route === 'converter' && (
+          <UnitConverter
+            prefs={prefs}
+            onChangePrefs={setPrefs}
+            onOpenSettings={() => setSettingsOpen(true)}
+            notify={notify}
+          />
+        )}
+
+        {route === 'map' && (
+          <SatelliteMap
+            prefs={prefs}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onSavePlot={handleSavePlot}
+            onOpenInBatwara={handleOpenInBatwara}
+            onLogHistory={(title, summary, res, area) => logHistory('map', title, summary, res, area)}
+            notify={notify}
+          />
+        )}
+
+        {route === 'batwara' && (
+          <BatwaraCAD
+            prefs={prefs}
+            savedPlots={plots}
+            incomingPlot={incomingBatwaraPlot}
+            onClearIncoming={() => setIncomingBatwaraPlot(null)}
+            onSaveProject={(proj) => setBatwaraProjects((p) => [proj, ...p])}
+            onAddMapToReport={handleAddMapToReport}
+            onLogHistory={(title, summary, res, area) => logHistory('batwara', title, summary, res, area)}
+            notify={notify}
+          />
+        )}
+
+        {route === 'report' && (
+          <LandReportEditor
+            lang={lang}
+            prefs={prefs}
+            report={activeReport}
+            onChangeReport={setActiveReport}
+            savedPlots={plots}
+            onSaveReport={handleSaveReport}
+            notify={notify}
+          />
+        )}
+
+        {route === 'records' && (
+          <RecordsView
+            activeTab={recordsTab}
+            onSelectTab={setRecordsTab}
+            prefs={prefs}
+            plots={plots}
+            batwaraProjects={batwaraProjects}
+            reports={reports}
+            history={history}
+            onDeletePlot={(id) => setPlots((p) => p.filter((x) => x.id !== id))}
+            onDeleteBatwara={(id) => setBatwaraProjects((p) => p.filter((x) => x.id !== id))}
+            onDeleteReport={(id) => setReports((p) => p.filter((x) => x.id !== id))}
+            onClearHistory={() => setHistory([])}
+            onOpenPlotInBatwara={handleOpenInBatwara}
+            onAddPlotToReport={handleAddPlotToReport}
+            onOpenReport={(doc) => {
+              setActiveReport(doc);
+              setRoute('report');
+            }}
+            onRestoreBackup={handleRestoreBackup}
+            notify={notify}
+          />
+        )}
+      </main>
+
+      <nav className="mobile-nav" aria-label="Mobile navigation">
+        {[navItems[0], navItems[1], navItems[3], navItems[4], navItems[5], navItems[6]].map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="mobile-nav-btn"
+              aria-current={route === item.id ? 'page' : undefined}
+              onClick={() => setRoute(item.id)}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {route !== 'map' && route !== 'batwara' && (
+        <button
+          type="button"
+          className="calc-fab"
+          aria-label="Open Land Calculator"
+          title="Open Land Calculator (=)"
+          onClick={() => setCalcOpen(true)}
+        >
+          <Calculator size={22} aria-hidden="true" />
+        </button>
+      )}
+
+      <UnitSettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        prefs={prefs}
+        onChange={setPrefs}
+        notify={notify}
+      />
+
+      <FloatingCalculator
+        open={calcOpen}
+        onClose={() => setCalcOpen(false)}
+        prefs={prefs}
+        onLogHistory={(title, summary, res, area) => logHistory('calculator', title, summary, res, area)}
+      />
+
+      <p role="status" aria-live="polite" className={toast ? 'toast-banner' : 'sr-only'}>
+        {toast}
+      </p>
+    </div>
+  );
+}
